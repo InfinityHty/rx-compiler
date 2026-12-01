@@ -1,19 +1,37 @@
 #include "IR.h"
+#include "IRInstruction.h"
 #include "IRType.h"
 #include <memory>
-void IRBuilder::BuildIR(CrateNode* node,SemanticResult& result){
+#include <stdexcept>
+void IRBuilder::BuildIR(CrateNode* node,SemanticResult& result, bool complete){
+    require_complete = complete;
     // 构建所有函数块
     for(auto func : result.functions_table){
         auto ir_func = std::make_shared<IRFunction>();
-        ir_func->name = func.first;
         ir_func->return_type = GetIRType(*func.second.return_type,result);
-        functions[func.first] = ir_func; // 转移所有权
+        functions[func.first] = ir_func;
     }
+    // 构建所有常量
+    for(auto constant : result.constants_table){
+        constants[constant.first] = GetIRType(*constant.second.type,result);
+    }
+    // 构建所有结构体
+    for(auto struc : result.structs_table){
+        auto ir_struct = std::make_shared<IRStruct>();
+        for(auto field_name : struc.second.field_order){
+            ir_struct->fields.push_back(GetIRType(*struc.second.fields[field_name],result));
+        }
+        structs[struc.first] = ir_struct;
+    }
+
     // 进入每个函数构建基本块
     for(auto item : node->items){
         if(item->kind == FnItem){
             auto func_node = static_cast<FnItemNode*>(item);
             scopes.clear();
+            scopes.emplace_back();
+            top_params.clear();
+            memory.clear();
             layer = 0;
             symbol_id_counter = 0;
             cur_function = functions[func_node->name]; // 全局函数名
@@ -27,51 +45,69 @@ void IRBuilder::BuildIR(CrateNode* node,SemanticResult& result){
 }
 std::shared_ptr<IRBaseType> IRBuilder::GetIRType(SemanticCheck::TypeInfo type,SemanticResult& result){
     // 基础的IR类型
-    if(type.kind == SemanticCheck::TypeInfo::I32 || type.kind == SemanticCheck::TypeInfo::U32
+    if(type.kind == SemanticCheck::TypeInfo::I32 || type.kind == SemanticCheck::TypeInfo::Default
+    || type.kind == SemanticCheck::TypeInfo::U32
     || type.kind == SemanticCheck::TypeInfo::Isize || type.kind == SemanticCheck::TypeInfo::Usize){
-        return std::make_unique<IRPrimaryType>(IRBaseType::I32);
+        return std::make_shared<IRPrimaryType>(IRBaseType::I32);
     }
     if(type.kind == SemanticCheck::TypeInfo::Bool){
-        return std::make_unique<IRPrimaryType>(IRBaseType::I1);
+        return std::make_shared<IRPrimaryType>(IRBaseType::I1);
     }
     if(type.kind == SemanticCheck::TypeInfo::Ref || type.kind == SemanticCheck::TypeInfo::Box){
-        auto ptr = std::make_unique<IRPointerType>(IRBaseType::Ptr);
+        auto ptr = std::make_shared<IRPointerType>(IRBaseType::Ptr);
         ptr->element = GetIRType(*type.element,result);
         return ptr;
     }
     if(type.kind == SemanticCheck::TypeInfo::Struct){
-        auto ptr = std::make_unique<IRStructType>(IRBaseType::Struct);
+        auto ptr = std::make_shared<IRStructType>(IRBaseType::Struct);
         ptr->name = type.name;
-        SemanticCheck::StructInfo struct_info = result.structs_table[type.name];
-        for(auto field : struct_info.fields){
-            ptr->fields[field.first] = GetIRType(*field.second,result);
-        }
         return ptr;
     }
     if(type.kind == SemanticCheck::TypeInfo::Array){
-        auto ptr = std::make_unique<IRArrayType>(IRBaseType::Array);
+        auto ptr = std::make_shared<IRArrayType>(IRBaseType::Array);
         ptr->length = type.length;
         ptr->element = GetIRType(*type.element,result);
         return ptr;
     }
+    if(require_complete && type.kind != SemanticCheck::TypeInfo::Unit)
+        throw std::runtime_error("LLVM lowering does not support this type yet");
     return std::make_unique<IRBaseType>(IRBaseType::Void);
     
 }
 void IRBuilder::BuildBasicBlocks(FnItemNode* node,SemanticResult &result){
-    // 默认第一个block是entry
-    // 如果没有循环和分支，整个function顺序执行，就只需要1个block
-    // 先处理最简单的情况 只有一个block
+    // 默认entry的blockID为0
     auto block = std::make_shared<IRBasicBlock>();
     block->id = symbol_id_counter++;
     cur_block = block;
+    cur_function->basic_blocks[0] = cur_block;
     auto block_ptr = static_cast<BlockExprNode*>(node->blockExpr);
     for(auto stmt : block_ptr->statements){
         BuildInstructions(stmt,result);
+        // 已经存在return statement
+        if(!cur_block->instructions.empty() && cur_block->instructions.back()->op == IRInstruction::Ret) break;
     }
-    cur_function->basic_blocks.push_back(cur_block);
+    if(cur_block->instructions.empty() || cur_block->instructions.back()->op != IRInstruction::Ret){
+        auto ret = std::make_shared<ReturnInstruction>(IRInstruction::Ret);
+        if(block_ptr->return_expression) ret->return_value = BuildInstructions(block_ptr->return_expression,result);
+        if(ret->return_value.is_ptr){
+            auto load = std::make_shared<LoadInstruction>(IRInstruction::Load);
+            load->value_type = ret->return_value.type;
+            load->slot_id = ret->return_value.slot_id;
+            load->symbol_id = symbol_id_counter++;
+            cur_block->instructions.push_back(load);
+            ret->return_value.is_ptr = false;
+            ret->return_value.is_symbol = true;
+            ret->return_value.symbol_id = load->symbol_id;
+        }
+        if(require_complete && cur_function->return_type->type != IRBaseType::Void && !ret->return_value.type){
+            throw std::runtime_error("non-void function has no lowered return value");
+        }
+        cur_block->instructions.push_back(ret);
+    }
 }
-IRBuilder::IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
+IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
     if(node == nullptr) return IRValue();
+    if(node->kind == UnitType) return IRValue();
     if(node->kind == LetStmt){
         // binding
         auto let_stmt_node = static_cast<LetStmtNode*>(node);
@@ -80,19 +116,33 @@ IRBuilder::IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &re
         alloca_inst->type = GetIRType(result.bindings_table[let_stmt_node].type,result);
         alloca_inst->id = result.bindings_table[let_stmt_node].ptr_id;
         memory[alloca_inst->id] = alloca_inst->type;
-        scopes[layer][let_stmt_node->name] = alloca_inst->id;
         // example: store i32 1, ptr %p0
         std::shared_ptr<StoreInstruction> store_inst = std::make_shared<StoreInstruction>(IRInstruction::Store);
-        store_inst->type = alloca_inst->type;
         // store可能是一个%v 也可能是立即数 
         // AST越底层的在lowering时需要被优先调用
         store_inst->value = BuildInstructions(let_stmt_node->expr,result); // 递归调用 
+        if(store_inst->value.is_ptr){
+            auto load = std::make_shared<LoadInstruction>(IRInstruction::Load);
+            load->value_type = store_inst->value.type;
+            load->slot_id = store_inst->value.slot_id;
+            load->symbol_id = symbol_id_counter++;
+            cur_block->instructions.push_back(load);
+            store_inst->value.is_ptr = false;
+            store_inst->value.is_symbol = true;
+            store_inst->value.symbol_id = load->symbol_id;
+        }
+        if(require_complete && !store_inst->value.type){
+            throw std::runtime_error("initializer lowering is not implemented");
+        }
         store_inst->slot_id = alloca_inst->id;
         cur_block->instructions.push_back(alloca_inst);
         cur_block->instructions.push_back(store_inst);
+        scopes[layer][let_stmt_node->name] = alloca_inst->id;
+        return IRValue();
     }
     else if(node->kind == ExprStmt){
         BuildInstructions(static_cast<ExprStmtNode*>(node)->expr,result);
+        return IRValue();
     }
     else if(node->kind == IntLit){
         IRValue value;
@@ -107,6 +157,14 @@ IRBuilder::IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &re
         value.is_imm = true;
         value.imm = static_cast<BoolLitNode*>(node)->value;
         return value;
+    }
+    else if(node->kind == UnaryExpr){
+        auto unary = static_cast<UnaryExprNode*>(node);
+        if(unary->op.empty()) return BuildInstructions(unary->expr,result);
+    }
+    else if(node->kind == CastExpr){
+        auto cast = static_cast<CastExprNode*>(node);
+        if(cast->types.empty()) return BuildInstructions(cast->expr,result);
     }
     else if(node->kind == PathExpr){
         auto path_expr_node = static_cast<PathExprNode*>(node);
@@ -147,9 +205,134 @@ IRBuilder::IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &re
             return BuildInstructions(binary_expr_node->operands[0],result);
         }
         switch(binary_expr_node->level){
-            case 0: case 1: break; // TODO
+            case 0: { // ||
+                auto type = std::make_shared<IRPrimaryType>(IRBaseType::I1);
+                // 先分配一块空间存结果
+                auto alloc_inst = std::make_shared<AllocateInstruction>(IRInstruction::Alloca);
+                alloc_inst->type = type;
+                alloc_inst->id = result.ptr_id_counter++; // 新分配一块内存
+                cur_block->instructions.push_back(alloc_inst);
+                // store一个true进去
+                auto store_inst = std::make_shared<StoreInstruction>(IRInstruction::Store);
+                store_inst->slot_id = alloc_inst->id;
+                IRValue value;
+                value.is_imm = true;
+                value.type = type;
+                value.imm = 1; // 先置结果为true
+                store_inst->value = value;
+                cur_block->instructions.push_back(store_inst);
+                // 有条件跳转分支
+                auto cond_br_inst = std::make_shared<ConditionBranchInstruction>(IRInstruction::CondBr);
+                cond_br_inst->cond = BuildInstructions(binary_expr_node->operands[0],result);
+                auto end_block = std::make_shared<IRBasicBlock>();
+                end_block->id = symbol_id_counter++;
+                cond_br_inst->true_block = end_block->id;
+                auto tmp_block = std::make_shared<IRBasicBlock>();
+                tmp_block->id = symbol_id_counter++;
+                cond_br_inst->false_block = tmp_block->id;
+                cur_block->instructions.push_back(cond_br_inst);
+                cur_function->basic_blocks[end_block->id] = end_block; 
+                cur_function->basic_blocks[tmp_block->id] = tmp_block;
+                cur_block = tmp_block;
+                // 短路求值的构建
+                for(int i = 1; i < binary_expr_node->operands.size() - 1; i++){
+                    auto tmp_cond_inst = std::make_shared<ConditionBranchInstruction>(IRInstruction::CondBr);
+                    tmp_cond_inst->cond = BuildInstructions(binary_expr_node->operands[i],result);
+                    tmp_cond_inst->true_block = end_block->id;
+                    tmp_block = std::make_shared<IRBasicBlock>();
+                    tmp_block->id = symbol_id_counter++;
+                    tmp_cond_inst->false_block = tmp_block->id;
+                    cur_function->basic_blocks[tmp_block->id] = tmp_block;
+                    cur_block->instructions.push_back(tmp_cond_inst);
+                    cur_block = tmp_block;
+                }
+                // 最后一项
+                auto last_store_inst = std::make_shared<StoreInstruction>(IRInstruction::Store);
+                last_store_inst->slot_id = store_inst->slot_id;
+                last_store_inst->value = BuildInstructions(binary_expr_node->operands[binary_expr_node->operands.size() - 1],result);
+                cur_block->instructions.push_back(last_store_inst);
+                auto br_inst = std::make_shared<BranchInstruction>(IRInstruction::Br);
+                br_inst->next_block = end_block->id;
+                cur_block->instructions.push_back(br_inst);
+                cur_block = end_block;
+                // 结尾块先load出来，再返回
+                auto load_inst = std::make_shared<LoadInstruction>(IRInstruction::Load);
+                load_inst->slot_id = store_inst->slot_id;
+                load_inst->symbol_id = symbol_id_counter++;
+                load_inst->value_type = store_inst->value.type;
+                cur_block->instructions.push_back(load_inst);
+                IRValue return_value;
+                return_value.is_symbol = true;
+                return_value.symbol_id = load_inst->symbol_id;
+                return_value.type = load_inst->value_type;
+                return return_value;
+            }
+            case 1: { // &&
+                auto type = std::make_shared<IRPrimaryType>(IRBaseType::I1);
+                // 先分配一块空间存结果
+                auto alloc_inst = std::make_shared<AllocateInstruction>(IRInstruction::Alloca);
+                alloc_inst->type = type;
+                alloc_inst->id = result.ptr_id_counter++; // 新分配一块内存
+                cur_block->instructions.push_back(alloc_inst);
+                // store一个true进去
+                auto store_inst = std::make_shared<StoreInstruction>(IRInstruction::Store);
+                store_inst->slot_id = alloc_inst->id;
+                IRValue value;
+                value.is_imm = true;
+                value.type = type;
+                value.imm = 0; // 先置结果为false
+                store_inst->value = value;
+                cur_block->instructions.push_back(store_inst);
+                // 有条件跳转分支
+                auto cond_br_inst = std::make_shared<ConditionBranchInstruction>(IRInstruction::CondBr);
+                cond_br_inst->cond = BuildInstructions(binary_expr_node->operands[0],result);
+                auto end_block = std::make_shared<IRBasicBlock>();
+                end_block->id = symbol_id_counter++;
+                cond_br_inst->false_block = end_block->id;
+                auto tmp_block = std::make_shared<IRBasicBlock>();
+                tmp_block->id = symbol_id_counter++;
+                cond_br_inst->true_block = tmp_block->id;
+                cur_block->instructions.push_back(cond_br_inst);
+                cur_function->basic_blocks[end_block->id] = end_block; 
+                cur_function->basic_blocks[tmp_block->id] = tmp_block;
+                cur_block = tmp_block;
+                // 短路求值的构建
+                for(int i = 1; i < binary_expr_node->operands.size() - 1; i++){
+                    auto tmp_cond_inst = std::make_shared<ConditionBranchInstruction>(IRInstruction::CondBr);
+                    tmp_cond_inst->cond = BuildInstructions(binary_expr_node->operands[i],result);
+                    tmp_cond_inst->false_block = end_block->id;
+                    tmp_block = std::make_shared<IRBasicBlock>();
+                    tmp_block->id = symbol_id_counter++;
+                    tmp_cond_inst->true_block = tmp_block->id;
+                    cur_function->basic_blocks[tmp_block->id] = tmp_block;
+                    cur_block->instructions.push_back(tmp_cond_inst);
+                    cur_block = tmp_block;
+                }
+                // 最后一项
+                auto last_store_inst = std::make_shared<StoreInstruction>(IRInstruction::Store);
+                last_store_inst->slot_id = store_inst->slot_id;
+                last_store_inst->value = BuildInstructions(binary_expr_node->operands[binary_expr_node->operands.size() - 1],result);
+                cur_block->instructions.push_back(last_store_inst);
+                auto br_inst = std::make_shared<BranchInstruction>(IRInstruction::Br);
+                br_inst->next_block = end_block->id;
+                cur_block->instructions.push_back(br_inst);
+                cur_block = end_block;
+                // 结尾块先load出来，再返回
+                auto load_inst = std::make_shared<LoadInstruction>(IRInstruction::Load);
+                load_inst->slot_id = store_inst->slot_id;
+                load_inst->symbol_id = symbol_id_counter++;
+                load_inst->value_type = store_inst->value.type;
+                cur_block->instructions.push_back(load_inst);
+                IRValue return_value;
+                return_value.is_symbol = true;
+                return_value.symbol_id = load_inst->symbol_id;
+                return_value.type = load_inst->value_type;
+                return return_value;
+            }
             case 2: {
                 // compare
+                if(require_complete && binary_expr_node->operands.size() != 2)
+                    throw std::runtime_error("chained comparison lowering is not implemented");
                 IRValue left = BuildInstructions(binary_expr_node->operands[0],result);
                 IRValue right = BuildInstructions(binary_expr_node->operands[1],result);
 
@@ -200,6 +383,10 @@ IRBuilder::IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &re
             case 3: case 4: case 5: case 6: case 7: case 8: {
                 // 左结合
                 IRValue left = BuildInstructions(binary_expr_node->operands[0],result);
+                auto type_it = result.expressions_table.find(node);
+                const bool is_unsigned = type_it != result.expressions_table.end() &&
+                    (type_it->second.kind == SemanticCheck::TypeInfo::U32 ||
+                     type_it->second.kind == SemanticCheck::TypeInfo::Usize);
                 size_t num_of_operand = binary_expr_node->operands.size();
                 for(int i = 1; i < num_of_operand; i++){
                     IRValue right = BuildInstructions(binary_expr_node->operands[i],result);
@@ -237,7 +424,10 @@ IRBuilder::IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &re
                         arithm_inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Mul);
                     }
                     else if(binary_expr_node->op[i - 1] == "/"){
-                        arithm_inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Sdiv);
+                        arithm_inst = std::make_shared<ArithmeticInstruction>(is_unsigned ? IRInstruction::Udiv : IRInstruction::Sdiv);
+                    }
+                    else if(binary_expr_node->op[i - 1] == "%"){
+                        arithm_inst = std::make_shared<ArithmeticInstruction>(is_unsigned ? IRInstruction::Urem : IRInstruction::Srem);
                     }
                     else if(binary_expr_node->op[i - 1] == "|"){
                         arithm_inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Or);
@@ -253,6 +443,10 @@ IRBuilder::IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &re
                     }
                     else if(binary_expr_node->op[i - 1] == ">>"){
                         arithm_inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Shr);
+                    }
+                    if(!arithm_inst){
+                        if(require_complete) throw std::runtime_error("arithmetic operator lowering is not implemented");
+                        return IRValue();
                     }
                     arithm_inst->type = left.type;
                     arithm_inst->left = left;
@@ -290,13 +484,11 @@ IRBuilder::IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &re
             value.type = right.type;
             value.symbol_id = load_inst->symbol_id;
             //
-            store_inst->type = load_inst->value_type;
             store_inst->value = value;
             store_inst->slot_id = left.slot_id;
             
         }
         else if(right.is_imm || right.is_symbol){
-            store_inst->type = right.type;
             store_inst->value = right;
             store_inst->slot_id = left.slot_id;
         }
@@ -304,6 +496,55 @@ IRBuilder::IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &re
     }
     else if(node->kind == CallExpr){
         auto call_ptr = static_cast<CallExprNode*>(node);
+        auto path = result.calls_table.find(call_ptr);
+        if(path != result.calls_table.end() && path->second.size() == 1){
+            auto func = result.functions_table.find(path->second.front());
+            if(func == result.functions_table.end()) throw std::runtime_error("unresolved call target");
+            auto call = std::make_shared<CallInstruction>(IRInstruction::Call);
+            call->name = path->second.front();
+            call->return_type = GetIRType(*func->second.return_type,result);
+            for(auto arg_node : call_ptr->args){
+                IRValue arg = BuildInstructions(arg_node,result);
+                if(arg.is_ptr){
+                    auto load = std::make_shared<LoadInstruction>(IRInstruction::Load);
+                    load->value_type = arg.type;
+                    load->slot_id = arg.slot_id;
+                    load->symbol_id = symbol_id_counter++;
+                    cur_block->instructions.push_back(load);
+                    arg.is_ptr = false;
+                    arg.is_symbol = true;
+                    arg.symbol_id = load->symbol_id;
+                }
+                if(require_complete && !arg.type) throw std::runtime_error("call argument lowering is not implemented");
+                call->params.push_back(arg);
+            }
+            IRValue value;
+            if(call->return_type->type != IRBaseType::Void){
+                call->id = symbol_id_counter++;
+                value.type = call->return_type;
+                value.is_symbol = true;
+                value.symbol_id = call->id;
+            }
+            cur_block->instructions.push_back(call);
+            return value;
+        }
     }
+    else if(node->kind == ReturnExpr){
+        auto ret = std::make_shared<ReturnInstruction>(IRInstruction::Ret);
+        ret->return_value = BuildInstructions(static_cast<ReturnExprNode*>(node)->expr,result);
+        if(ret->return_value.is_ptr){
+            auto load = std::make_shared<LoadInstruction>(IRInstruction::Load);
+            load->value_type = ret->return_value.type;
+            load->slot_id = ret->return_value.slot_id;
+            load->symbol_id = symbol_id_counter++;
+            cur_block->instructions.push_back(load);
+            ret->return_value.is_ptr = false;
+            ret->return_value.is_symbol = true;
+            ret->return_value.symbol_id = load->symbol_id;
+        }
+        cur_block->instructions.push_back(ret);
+        return IRValue();
+    }
+    if(require_complete) throw std::runtime_error("IR lowering does not support AST kind " + std::to_string(node->kind));
     return IRValue();
 }

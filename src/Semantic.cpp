@@ -107,6 +107,7 @@ bool SemanticCheck::hasSemanticError(CrateNode* node,SemanticResult &result){
                 }
                 else{
                     struc->fields[field_.first] = field_.second;
+                    struc->field_order.push_back(field_.first);
                 }
             }
             if(structs_table.find(child_node->name) != structs_table.end()){
@@ -479,7 +480,7 @@ void SemanticCheck::VisitCrate(CrateNode* node,SemanticResult &result){
             scopes.clear();
             top_params.clear();
             layer = -1;
-            result.ptr_id_counter = 0;
+            // result.ptr_id_counter = 0;
             Visit(item,result);
         }
         if(item->kind == ImplItem){
@@ -523,7 +524,7 @@ void SemanticCheck::VisitImplItem(ImplItemNode* node,SemanticResult &result){
             scopes.clear();
             top_params.clear();
             layer = -1;
-            result.ptr_id_counter = 0;
+            // result.ptr_id_counter = 0;
             VisitFnItem(static_cast<FnItemNode*>(associated_item),struct_type,result);
         }
     }

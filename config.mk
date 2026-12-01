@@ -6,9 +6,11 @@ BUILD = cmake -S . -B target/build -DCMAKE_BUILD_TYPE=Release && \
 # Semantic check: exit 0 to accept {source}, 1 to reject it.
 SEMANTIC = ./target/build/rx {source}
 
-# Codegen (尚未实现): compile {source} into RV32IM assembly at {output}.
-# 等你的编译器支持 --codegen 和 -o 参数后取消注释。
-# CODEGEN = ./target/build/rx --codegen {source} -o {output}
+# Emit LLVM IR, lower it to RV32IM assembly, then remove unsupported debug metadata.
+CODEGEN = ./target/build/rx --emit-llvm {source} -o {output}.ll && \
+    clang -S -x ir {output}.ll -o {output} --target=riscv32-unknown-none-elf \
+    -march=rv32im -mabi=ilp32 -mllvm -riscv-no-aliases && \
+    $(PYTHON) scripts/strip_asm_debug.py {output}
 
 # Run RV32IM assembly in REIMU.
 RUN = xmake run -P vendor/REIMU reimu --memory=256M --stack=1M \

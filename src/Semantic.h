@@ -1,6 +1,5 @@
 #pragma once
 #include "AST.h"
-// #include "Types.h"
 #include<vector>
 #include<unordered_map>
 #include<string>
@@ -77,6 +76,7 @@ public:
     std::unordered_map<std::string,FunctionInfo*> functions_table; // 全局函数表
     struct StructInfo{
         std::unordered_map<std::string,TypeInfo*> fields;
+        std::vector<std::string> field_order; // 源码中的字段顺序，供 IR 布局使用
         std::set<Derived> derived; // 不能重复
         std::unordered_map<std::string,FunctionInfo*> methods; // 由impl语句进行挂载
         std::unordered_map<std::string,ConstantInfo*> consts; // impl挂载

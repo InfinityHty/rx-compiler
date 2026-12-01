@@ -2,6 +2,7 @@
 #include<memory>
 #include<string>
 #include<map>
+#include<vector>
 #include <unordered_map>
 class IRBaseType{
 public:
@@ -24,8 +25,7 @@ public:
 class IRStructType : public IRBaseType{
     // 结构体
 public:
-    std::string name;
-    std::unordered_map<std::string,std::shared_ptr<IRBaseType>> fields;
+    std::string name; // 需要查询的时候从struct表里查
     IRStructType(Type type) : IRBaseType(type){}
 };
 class IRArrayType : public IRBaseType {
