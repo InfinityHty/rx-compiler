@@ -1256,9 +1256,7 @@ SemanticCheck::TypeInfo SemanticCheck::VisitCallExpr(CallExprNode* node,Semantic
         error = true;
         return TypeInfo();
     }
-    for(auto path_sgement : call_path){
-        result.calls_table[node].push_back(path_sgement); // 避免IR部分重复解析
-    }
+    result.calls_table[node] = call_path; // 同一调用节点可能被重复检查
     // PathExpr里优先判断函数 可能和struct重名
     if(call_path.size() == 1){
         if(functions_table.find(call_path[0]) == functions_table.end()){

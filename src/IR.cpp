@@ -108,6 +108,20 @@ void IRBuilder::BuildBasicBlocks(FnItemNode* node,SemanticResult &result){
 IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
     if(node == nullptr) return IRValue();
     if(node->kind == UnitType) return IRValue();
+    // 从内存里load一个值出来，封装成函数
+    auto loadLocalValue = [this](IRValue value){
+        if(value.is_ptr){
+            auto load = std::make_shared<LoadInstruction>(IRInstruction::Load);
+            load->value_type = value.type;
+            load->slot_id = value.slot_id;
+            load->symbol_id = symbol_id_counter++;
+            cur_block->instructions.push_back(load);
+            value.is_ptr = false;
+            value.is_symbol = true;
+            value.symbol_id = load->symbol_id;
+        }
+        return value;
+    };
     if(node->kind == LetStmt){
         // binding
         auto let_stmt_node = static_cast<LetStmtNode*>(node);
@@ -161,10 +175,75 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
     else if(node->kind == UnaryExpr){
         auto unary = static_cast<UnaryExprNode*>(node);
         if(unary->op.empty()) return BuildInstructions(unary->expr,result);
+        if(unary->op == "!"){
+            auto operand = BuildInstructions(unary->expr,result);
+            if(operand.type && operand.type->type == IRBaseType::I1){
+                auto inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Xor);
+                inst->type = operand.type;
+                inst->left = loadLocalValue(operand);
+                inst->right.type = operand.type;
+                inst->right.is_imm = true;
+                inst->right.imm = 1;
+                inst->id = symbol_id_counter++;
+                cur_block->instructions.push_back(inst);
+                IRValue value{};
+                value.type = inst->type;
+                value.is_symbol = true;
+                value.symbol_id = inst->id;
+                return value;
+            }
+            else if(operand.type->type == IRBaseType::I32){
+                auto inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Xor);
+                inst->type = operand.type;
+                inst->left = loadLocalValue(operand);
+                inst->right.type = operand.type;
+                inst->right.is_imm = true;
+                inst->right.imm = 0xffffffff;
+                inst->id = symbol_id_counter++;
+                cur_block->instructions.push_back(inst);
+                IRValue value{};
+                value.type = inst->type;
+                value.is_symbol = true;
+                value.symbol_id = inst->id;
+                return value;
+            }
+        }
+        else if(unary->op == "-"){
+            auto operand = BuildInstructions(unary->expr,result);
+            auto inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Sub);
+            inst->type = operand.type;
+            inst->right = loadLocalValue(operand);
+            inst->left.type = operand.type;
+            inst->left.is_imm = true;
+            inst->left.imm = 0;
+            inst->id = symbol_id_counter++;
+            cur_block->instructions.push_back(inst);
+            IRValue value{};
+            value.type = inst->type;
+            value.is_symbol = true;
+            value.symbol_id = inst->id;
+            return value;
+        }
     }
     else if(node->kind == CastExpr){
         auto cast = static_cast<CastExprNode*>(node);
-        if(cast->types.empty()) return BuildInstructions(cast->expr,result);
+        auto value = BuildInstructions(cast->expr,result);
+        if(cast->types.empty() || !value.type) return value;
+        value = loadLocalValue(value);
+        for(auto target_type : cast->types){
+            auto type = GetIRType(result.expressions_table.at(target_type),result);
+            if(value.type->type == IRBaseType::I1 && type->type == IRBaseType::I32){
+                auto inst = std::make_shared<ZeroExtendInstruction>(); // 无符号扩展
+                inst->value = value;
+                inst->id = symbol_id_counter++;
+                cur_block->instructions.push_back(inst);
+                value = IRValue{};
+                value.is_symbol = true;
+                value.symbol_id = inst->id;
+            }
+            value.type = type;
+        }
+        return value;
     }
     else if(node->kind == PathExpr){
         auto path_expr_node = static_cast<PathExprNode*>(node);
@@ -364,7 +443,8 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
                 const auto& op = binary_expr_node->op[0];
                 const auto kind = result.expressions_table.at(binary_expr_node->operands[0]).kind;
                 const bool is_unsigned = kind == SemanticCheck::TypeInfo::U32 ||
-                                         kind == SemanticCheck::TypeInfo::Usize;
+                                         kind == SemanticCheck::TypeInfo::Usize ||
+                                         kind == SemanticCheck::TypeInfo::Bool;
                 if(op == "==") cmp_inst->cmp_type = CompareInstruction::Eq;
                 else if(op == "!=") cmp_inst->cmp_type = CompareInstruction::Neq;
                 else if(op == "<") cmp_inst->cmp_type = is_unsigned ? CompareInstruction::Ult : CompareInstruction::Slt;

@@ -168,6 +168,12 @@ void IRBuilder::PrintIR(std::ostream& out) const {
                             << ", ptr %p" << item.slot_id << '\n';
                         break;
                     }
+                    case IRInstruction::ZExt: {
+                        const auto& item = static_cast<const ZeroExtendInstruction&>(*inst);
+                        out << "  %v" << item.id << " = zext i1 "
+                            << llvmValue(item.value) << " to i32\n";
+                        break;
+                    }
                     case IRInstruction::ICmp: {
                         const auto& item = static_cast<const CompareInstruction&>(*inst);
                         out << "  %v" << item.id << " = icmp " << llvmPredicate(item.cmp_type)

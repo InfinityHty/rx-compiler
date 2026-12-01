@@ -19,7 +19,7 @@ public:
 // Instruction基类
 class IRInstruction{
 public:
-    enum OpType{Add,Sub,Mul,Sdiv,Udiv,Srem,Urem,And,Or,Xor,Shl,Shr,ICmp,
+    enum OpType{Add,Sub,Mul,Sdiv,Udiv,Srem,Urem,And,Or,Xor,Shl,Shr,ICmp,ZExt,
     Alloca,Load,Store,Br,CondBr,Ret,Call,Unknown};
     OpType op;
     IRInstruction(OpType op) : op(op){}
@@ -41,6 +41,12 @@ public:
     enum CompareType{Eq,Neq,Slt,Sle,Sgt,Sge,Ult,Ule,Ugt,Uge};
     CompareType cmp_type;
     CompareInstruction(OpType op) : IRInstruction(op){} 
+};
+class ZeroExtendInstruction : public IRInstruction{
+public:
+    IRValue value;
+    SymbolID id;
+    ZeroExtendInstruction() : IRInstruction(ZExt){}
 };
 class AllocateInstruction : public IRInstruction{
 public:
