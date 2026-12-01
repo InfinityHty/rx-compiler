@@ -46,7 +46,8 @@ std::string llvmOp(IRInstruction::OpType op) {
         case IRInstruction::Or: return "or";
         case IRInstruction::Xor: return "xor";
         case IRInstruction::Shl: return "shl";
-        case IRInstruction::Shr: return "lshr";
+        case IRInstruction::Lshr: return "lshr";
+        case IRInstruction::Ashr: return "ashr";
         default: throw std::runtime_error("unsupported arithmetic IR instruction");
     }
 }
@@ -166,6 +167,15 @@ void IRBuilder::PrintIR(std::ostream& out) const {
                         const auto& item = static_cast<const LoadInstruction&>(*inst);
                         out << "  %v" << item.symbol_id << " = load " << llvmType(item.value_type)
                             << ", ptr %p" << item.slot_id << '\n';
+                        break;
+                    }
+                    case IRInstruction::Getelementptr: {
+                        const auto& item = static_cast<const GetElementPointerInstruction&>(*inst);
+                        out << "  %p" << item.target << " = getelementptr " << llvmType(item.type)
+                            << ", ptr %p" << item.start;
+                        for(const auto& index : item.index)
+                            out << ", " << llvmType(index.type) << ' ' << llvmValue(index);
+                        out << '\n';
                         break;
                     }
                     case IRInstruction::ZExt: {

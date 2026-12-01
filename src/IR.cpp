@@ -1,8 +1,13 @@
 #include "IR.h"
 #include "IRInstruction.h"
 #include "IRType.h"
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
+// 类型定义（Type Definitions）：主要是 struct 类型
+// 全局变量与常量（Global Variables / Constants）
+// 函数声明（Function Declarations）：包括外部函数
+// 函数定义（Function Definitions）：包含具体 BasicBlock 和 Instruction
 void IRBuilder::BuildIR(CrateNode* node,SemanticResult& result, bool complete){
     require_complete = complete;
     // 构建所有函数块
@@ -23,7 +28,6 @@ void IRBuilder::BuildIR(CrateNode* node,SemanticResult& result, bool complete){
         }
         structs[struc.first] = ir_struct;
     }
-
     // 进入每个函数构建基本块
     for(auto item : node->items){
         if(item->kind == FnItem){
@@ -171,6 +175,111 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
         value.is_imm = true;
         value.imm = static_cast<BoolLitNode*>(node)->value;
         return value;
+    }
+    else if(node->kind == StructExpr){
+        auto struct_expr_node = static_cast<StructExprNode*>(node);
+        const auto& struct_type = result.expressions_table.at(node);
+        const auto& field_order = result.structs_table.at(struct_type.name).field_order;
+        auto alloc_inst = std::make_shared<AllocateInstruction>(IRInstruction::Alloca);
+        alloc_inst->id = result.ptr_id_counter++;
+        alloc_inst->type = GetIRType(struct_type,result);
+        cur_block->instructions.push_back(alloc_inst);
+        // 依次寻找元素地址
+        int field_cnt = struct_expr_node->member_name.size();
+        for(int i = 0; i < field_cnt; i++){
+            const auto& field_name = struct_expr_node->member_name[i];
+            const auto field = std::find(field_order.begin(),field_order.end(),field_name);
+            if(field == field_order.end())
+                throw std::runtime_error("unknown struct field: " + field_name);
+            auto getelementptr_inst = std::make_shared<GetElementPointerInstruction>(IRInstruction::Getelementptr);
+            getelementptr_inst->type = alloc_inst->type;
+            getelementptr_inst->start = alloc_inst->id;
+            getelementptr_inst->target = result.ptr_id_counter++; // 返回的是一个指针
+            IRValue value0,value1;
+            value0.is_imm = value1.is_imm = true;
+            value0.imm = 0;
+            value1.imm = field - field_order.begin();
+            value0.type = value1.type = std::make_shared<IRPrimaryType>(IRBaseType::I32);
+            getelementptr_inst->index.push_back(value0);
+            getelementptr_inst->index.push_back(value1);
+            cur_block->instructions.push_back(getelementptr_inst);
+            //
+            auto store_inst = std::make_shared<StoreInstruction>(IRInstruction::Store);
+            store_inst->slot_id = getelementptr_inst->target;
+            store_inst->value = BuildInstructions(struct_expr_node->expr[i],result);
+            cur_block->instructions.push_back(store_inst);
+        }
+        IRValue ret_value;
+        ret_value.is_ptr = true;
+        ret_value.slot_id = alloc_inst->id;
+        ret_value.type = alloc_inst->type;
+        return ret_value;
+    }
+    else if(node->kind == ArrayExpr){
+        // 先分配数组空间
+        auto array_node = static_cast<ArrayExprNode*>(node);
+        auto alloc_inst = std::make_shared<AllocateInstruction>(IRInstruction::Alloca);
+        alloc_inst->id = result.ptr_id_counter++;
+        alloc_inst->type = GetIRType(result.expressions_table[node],result); // 数组类型 可以是[4 * i32]
+        cur_block->instructions.push_back(alloc_inst);
+        int length = array_node->elements.size();
+        for(int i = 0; i < length; i++){
+            auto getelementptr_inst = std::make_shared<GetElementPointerInstruction>(IRInstruction::Getelementptr);
+            getelementptr_inst->type = alloc_inst->type;
+            getelementptr_inst->start = alloc_inst->id;
+            getelementptr_inst->target = result.ptr_id_counter++; // 返回的是一个指针
+            IRValue value0,value1;
+            value0.is_imm = value1.is_imm = true;
+            value0.imm = 0;
+            value1.imm = i;
+            value0.type = value1.type = std::make_shared<IRPrimaryType>(IRBaseType::I32);
+            getelementptr_inst->index.push_back(value0);
+            getelementptr_inst->index.push_back(value1);
+            cur_block->instructions.push_back(getelementptr_inst);
+            //
+            auto store_inst = std::make_shared<StoreInstruction>(IRInstruction::Store);
+            store_inst->slot_id = getelementptr_inst->target;
+            store_inst->value = BuildInstructions(array_node->elements[i],result);
+            cur_block->instructions.push_back(store_inst);
+        }
+        IRValue ret_value;
+        ret_value.is_ptr = true;
+        ret_value.slot_id = alloc_inst->id;
+        ret_value.type = alloc_inst->type;
+        return ret_value;
+    }
+    else if(node->kind == ArrayRepeat){
+        auto array_node = static_cast<ArrayRepeatNode*>(node);
+        const auto& array_type = result.expressions_table.at(node);
+        auto alloc_inst = std::make_shared<AllocateInstruction>(IRInstruction::Alloca);
+        alloc_inst->id = result.ptr_id_counter++;
+        alloc_inst->type = GetIRType(array_type,result);
+        cur_block->instructions.push_back(alloc_inst);
+        IRValue value = loadLocalValue(BuildInstructions(array_node->element,result));
+        for(long long i = 0; i < array_type.length; i++){
+            auto getelementptr_inst = std::make_shared<GetElementPointerInstruction>(IRInstruction::Getelementptr);
+            getelementptr_inst->type = alloc_inst->type;
+            getelementptr_inst->start = alloc_inst->id;
+            getelementptr_inst->target = result.ptr_id_counter++; // 返回的是一个指针
+            IRValue value0,value1;
+            value0.is_imm = value1.is_imm = true;
+            value0.imm = 0;
+            value1.imm = i;
+            value0.type = value1.type = std::make_shared<IRPrimaryType>(IRBaseType::I32);
+            getelementptr_inst->index.push_back(value0);
+            getelementptr_inst->index.push_back(value1);
+            cur_block->instructions.push_back(getelementptr_inst);
+            //
+            auto store_inst = std::make_shared<StoreInstruction>(IRInstruction::Store);
+            store_inst->slot_id = getelementptr_inst->target;
+            store_inst->value = value; //所有值都一样
+            cur_block->instructions.push_back(store_inst);
+        }
+        IRValue ret_value;
+        ret_value.is_ptr = true;
+        ret_value.slot_id = alloc_inst->id;
+        ret_value.type = alloc_inst->type;
+        return ret_value;
     }
     else if(node->kind == UnaryExpr){
         auto unary = static_cast<UnaryExprNode*>(node);
@@ -522,7 +631,13 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
                         arithm_inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Shl);
                     }
                     else if(binary_expr_node->op[i - 1] == ">>"){
-                        arithm_inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Shr);
+                        // 区分逻辑右移和算数右移
+                        if(is_unsigned){
+                            arithm_inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Lshr);
+                        }
+                        else{
+                            arithm_inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Ashr);
+                        }
                     }
                     if(!arithm_inst){
                         if(require_complete) throw std::runtime_error("arithmetic operator lowering is not implemented");
@@ -530,7 +645,27 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
                     }
                     arithm_inst->type = left.type;
                     arithm_inst->left = left;
-                    arithm_inst->right = right;
+                    if(arithm_inst->op == IRInstruction::Shl || arithm_inst->op == IRInstruction::Lshr || arithm_inst->op == IRInstruction::Ashr){
+                        // 防止位移量超出32
+                        auto and_inst = std::make_shared<ArithmeticInstruction>(IRInstruction::And);
+                        and_inst->type = right.type;
+                        and_inst->left = right;
+                        IRValue tmp_value;
+                        tmp_value.is_imm = true;
+                        tmp_value.imm = 31;
+                        tmp_value.type = and_inst->type;
+                        and_inst->right = tmp_value;
+                        and_inst->id = symbol_id_counter++;
+                        cur_block->instructions.push_back(and_inst);
+                        IRValue new_right;
+                        new_right.is_symbol = true;
+                        new_right.type = and_inst->type;
+                        new_right.symbol_id = and_inst->id;
+                        arithm_inst->right = new_right;
+                    }
+                    else{
+                        arithm_inst->right = right;
+                    }
                     arithm_inst->id = symbol_id_counter++;
                     cur_block->instructions.push_back(arithm_inst);
 
@@ -608,6 +743,15 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
             cur_block->instructions.push_back(call);
             return value;
         }
+    }
+    else if(node->kind == MethodCallExpr){
+        // TODO
+    }
+    else if(node->kind == FieldExpr){
+        // TODO
+    }
+    else if(node->kind == IndexExpr){
+        // TODO
     }
     else if(node->kind == ReturnExpr){
         auto ret = std::make_shared<ReturnInstruction>(IRInstruction::Ret);

@@ -132,6 +132,7 @@ bool SemanticCheck::hasSemanticError(CrateNode* node,SemanticResult &result){
                     return true; // 类型不匹配
                 }
                 const_info->int_value = static_cast<IntLitNode*>(child_node->value)->value;
+                const_info->type->int_val = const_info->int_value;
                 if(const_info->int_value < 0){
                     if(const_info->type->kind == TypeInfo::U32 || const_info->type->kind == TypeInfo::Usize){
                         return true; // 常量类型和值不匹配
@@ -250,6 +251,7 @@ bool SemanticCheck::hasSemanticError(CrateNode* node,SemanticResult &result){
                                 return true; // 类型不匹配
                             }
                             const_in_struct->int_value = static_cast<IntLitNode*>(const_ptr->value)->value;
+                            const_in_struct->type->int_val = const_in_struct->int_value;
                             if(const_in_struct->int_value < 0){
                                 if(const_in_struct->type->kind == TypeInfo::U32 || const_in_struct->type->kind == TypeInfo::Usize){
                                     return true; // 类型不匹配
@@ -2101,7 +2103,9 @@ bool SemanticCheck::CheckRecursiveConst(const std::vector<std::string> &begin,st
             // 循环
             return false;
         }
-        return CheckRecursiveConst(begin,val_ptr->path_value);
+        if(!CheckRecursiveConst(begin,val_ptr->path_value)) return false;
+        val_ptr->type->int_val = constants_table.at(const_name)->type->int_val;
+        return true;
     }
     else{
         std::string struct_name = val_ptr->path_value[0];
@@ -2130,7 +2134,9 @@ bool SemanticCheck::CheckRecursiveConst(const std::vector<std::string> &begin,st
         std::vector<std::string> nex;
         nex.push_back(struct_name);
         nex.push_back(const_name);
-        return CheckRecursiveConst(begin,nex);
+        if(!CheckRecursiveConst(begin,nex)) return false;
+        val_ptr->type->int_val = structs_table.at(struct_name)->consts.at(const_name)->type->int_val;
+        return true;
     }
 }
 bool SemanticCheck::CheckRecursiveField(std::set<std::string>& history,const std::string& cur_typename){

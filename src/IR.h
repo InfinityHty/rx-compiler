@@ -48,4 +48,5 @@ private:
     std::shared_ptr<IRBasicBlock> cur_block; // 记录当前block
     std::shared_ptr<IRFunction> cur_function; // 记录当前function名
     bool require_complete = false;
+
 };

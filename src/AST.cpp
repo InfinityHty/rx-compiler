@@ -97,10 +97,10 @@ long long StringToInt(std::string& val,std::string& suffix){
                 ans = ans * 16 + val[digit] - '0';
             }
             else if('A' <= val[digit] && val[digit] <= 'F'){
-                ans = ans * 16 + val[digit] - 'A';
+                ans = ans * 16 + val[digit] - 'A' + 10;
             }
             else if('a' <= val[digit] && val[digit] <= 'f'){
-                ans = ans * 16 + val[digit] - 'a';
+                ans = ans * 16 + val[digit] - 'a' + 10;
             }
             digit++;
         }

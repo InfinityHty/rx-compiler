@@ -141,6 +141,7 @@ public:
 };
 class StructExprNode : public ASTNode {
 public:
+    // Point {x: 1, y: 2}
     ASTNode* struct_name = nullptr;
     std::vector<std::string> member_name;
     std::vector<ASTNode*> expr;

@@ -19,8 +19,8 @@ public:
 // Instruction基类
 class IRInstruction{
 public:
-    enum OpType{Add,Sub,Mul,Sdiv,Udiv,Srem,Urem,And,Or,Xor,Shl,Shr,ICmp,ZExt,
-    Alloca,Load,Store,Br,CondBr,Ret,Call,Unknown};
+    enum OpType{Add,Sub,Mul,Sdiv,Udiv,Srem,Urem,And,Or,Xor,Shl,Lshr,Ashr,ICmp,ZExt,
+    Alloca,Load,Store,Getelementptr,Br,CondBr,Ret,Call,Unknown};
     OpType op;
     IRInstruction(OpType op) : op(op){}
 };
@@ -93,4 +93,11 @@ public:
     std::shared_ptr<IRBaseType> return_type;
     SymbolID id = 0;
     CallInstruction(OpType op) : IRInstruction(op){}
+};
+class GetElementPointerInstruction : public IRInstruction{
+public:
+    std::shared_ptr<IRBaseType> type;
+    SlotID start,target;
+    std::vector<IRValue> index; // 第一个index表示相对本体的位移，第二个为在本体中第几个，如果有嵌套以此类推
+    GetElementPointerInstruction(OpType op) : IRInstruction(op){}
 };
