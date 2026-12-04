@@ -995,17 +995,15 @@ SemanticCheck::TypeInfo SemanticCheck::VisitBreakExpr(BreakExprNode* node,Semant
     if(analysize_condition){
         error = true;
     }
-    CycleInfo &cycle = cycles_stack.back();
     TypeInfo break_type;
     if(node->expr != nullptr){
         break_type = VisitAndGetType(node->expr,result);
         if(break_type.kind == TypeInfo::Unknown) error = true;
-        cycle.exit_types.push_back(break_type);
     }
     else{
         break_type.kind = TypeInfo::Unit; // 默认为()
-        cycle.exit_types.push_back(break_type);
     }
+    cycles_stack.back().exit_types.push_back(break_type);
     return TypeInfo(TypeInfo::Never); // break的类型总是为never
 }
 SemanticCheck::TypeInfo SemanticCheck::VisitContinueExpr(ContinueExprNode* node,SemanticResult &result){

@@ -1,8 +1,14 @@
 #pragma once
+#include <optional>
 #include"IRType.h"
 using SymbolID = uint32_t; // 赋值符号
 using SlotID = uint32_t; // 内存位置
 using BlockID = uint32_t; // 基本块编号
+struct IRAddress{
+    enum Kind{Slot,Symbol};
+    Kind kind = Slot;
+    uint32_t id = 0;
+};
 class IRValue{
 public:
     std::shared_ptr<IRBaseType> type;
@@ -12,9 +18,9 @@ public:
     // %v0 Symbol
     bool is_symbol = false;
     SymbolID symbol_id;
-    // pointer
+    // 地址可作为可读写位置，也可作为引用值。
     bool is_ptr = false;
-    SlotID slot_id;
+    std::optional<IRAddress> address;
 };
 // Instruction基类
 class IRInstruction{
@@ -59,14 +65,14 @@ class StoreInstruction : public IRInstruction{
 public:
     // store i32 42, ptr %p
     IRValue value;
-    SlotID slot_id;
+    IRAddress address;
     StoreInstruction(OpType op) : IRInstruction(op){}
 };
 class LoadInstruction : public IRInstruction{
 public:
     // %x = load i32, ptr %p
     std::shared_ptr<IRBaseType> value_type;
-    SlotID slot_id;
+    IRAddress address;
     SymbolID symbol_id;
     LoadInstruction(OpType op) : IRInstruction(op){}
 };
@@ -97,7 +103,8 @@ public:
 class GetElementPointerInstruction : public IRInstruction{
 public:
     std::shared_ptr<IRBaseType> type;
-    SlotID start,target;
+    IRAddress start;
+    SlotID target;
     std::vector<IRValue> index; // 第一个index表示相对本体的位移，第二个为在本体中第几个，如果有嵌套以此类推
     GetElementPointerInstruction(OpType op) : IRInstruction(op){}
 };

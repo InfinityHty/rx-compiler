@@ -8,6 +8,18 @@
 
 namespace {
 
+std::string llvmFunctionName(const SymbolPath& path) {
+    if(path.empty()) throw std::runtime_error("function has an empty symbol path");
+    if(path.size() == 1 && path.front() == "main") return "rx_user_main";
+
+    std::string name = path.front();
+    for(size_t i = 1; i < path.size(); ++i) {
+        name += '.';
+        name += path[i];
+    }
+    return name;
+}
+
 std::string llvmType(const std::shared_ptr<IRBaseType>& type) {
     if(!type) throw std::runtime_error("IR value has no type");
     switch(type->type) {
@@ -26,10 +38,15 @@ std::string llvmType(const std::shared_ptr<IRBaseType>& type) {
     throw std::runtime_error("unknown IR type");
 }
 
+std::string llvmAddress(const IRAddress& address) {
+    return (address.kind == IRAddress::Slot ? "%p" : "%v") + std::to_string(address.id);
+}
+
 std::string llvmValue(const IRValue& value) {
     if(value.is_symbol) return "%v" + std::to_string(value.symbol_id);
     if(value.is_imm) return std::to_string(static_cast<int32_t>(value.imm));
     if(value.is_ptr) throw std::runtime_error("unloaded pointer used as an LLVM value");
+    if(value.address) return llvmAddress(*value.address);
     throw std::runtime_error("IR value was not lowered");
 }
 
@@ -104,16 +121,13 @@ void IRBuilder::PrintIR(std::ostream& out) const {
     }
     if(!struct_names.empty()) out << '\n';
 
-    std::vector<std::string> function_names;
-    for(const auto& entry : functions) {
-        if(entry.first != "get_i32" && entry.first != "print_i32" && entry.first != "println_i32")
-            function_names.push_back(entry.first);
-    }
-    std::sort(function_names.begin(), function_names.end());
-    for(const auto& name : function_names) {
-        const auto& function = *functions.at(name);
+    for(const auto& [path, function_ptr] : functions) {
+        if(path.size() == 1 &&
+           (path.front() == "get_i32" || path.front() == "print_i32" || path.front() == "println_i32"))
+            continue;
+        const auto& function = *function_ptr;
         const std::string return_type = llvmType(function.return_type);
-        out << "define " << return_type << " @" << (name == "main" ? "rx_user_main" : name) << '(';
+        out << "define " << return_type << " @" << llvmFunctionName(path) << '(';
         std::vector<SymbolID> params;
         for(const auto& param : function.params) params.push_back(param.first);
         std::sort(params.begin(), params.end());
@@ -129,14 +143,14 @@ void IRBuilder::PrintIR(std::ostream& out) const {
         // The builder stores the entry under key 0, even when its label differs.
         std::sort(block_ids.begin(), block_ids.end());
 
-        // Some operands still refer to a local slot. Materialize the value at
+        // Some operands still refer to a storage address. Materialize the value at
         // the instruction that uses it, within the same short-circuit path.
         std::size_t load_id = 0;
         auto printOperand = [&](const IRValue& value) {
             if(!value.is_ptr) return llvmValue(value);
             const auto name = "%emit.load." + std::to_string(load_id++);
             out << "  " << name << " = load " << llvmType(value.type)
-                << ", ptr %p" << value.slot_id << '\n';
+                << ", ptr " << llvmAddress(*value.address) << '\n';
             return name;
         };
 
@@ -160,19 +174,19 @@ void IRBuilder::PrintIR(std::ostream& out) const {
                         const auto& item = static_cast<const StoreInstruction&>(*inst);
                         const auto operand = printOperand(item.value);
                         out << "  store " << llvmType(item.value.type) << ' ' << operand
-                            << ", ptr %p" << item.slot_id << '\n';
+                            << ", ptr " << llvmAddress(item.address) << '\n';
                         break;
                     }
                     case IRInstruction::Load: {
                         const auto& item = static_cast<const LoadInstruction&>(*inst);
                         out << "  %v" << item.symbol_id << " = load " << llvmType(item.value_type)
-                            << ", ptr %p" << item.slot_id << '\n';
+                            << ", ptr " << llvmAddress(item.address) << '\n';
                         break;
                     }
                     case IRInstruction::Getelementptr: {
                         const auto& item = static_cast<const GetElementPointerInstruction&>(*inst);
                         out << "  %p" << item.target << " = getelementptr " << llvmType(item.type)
-                            << ", ptr %p" << item.start;
+                            << ", ptr " << llvmAddress(item.start);
                         for(const auto& index : item.index)
                             out << ", " << llvmType(index.type) << ' ' << llvmValue(index);
                         out << '\n';
@@ -196,7 +210,7 @@ void IRBuilder::PrintIR(std::ostream& out) const {
                         const std::string type = llvmType(item.return_type);
                         if(type != "void") out << "  %v" << item.id << " = ";
                         else out << "  ";
-                        out << "call " << type << " @" << (item.name == "main" ? "rx_user_main" : item.name) << '(';
+                        out << "call " << type << " @" << llvmFunctionName({item.name}) << '(';
                         for(size_t i = 0; i < item.params.size(); ++i) {
                             if(i) out << ", ";
                             out << llvmType(item.params[i].type) << ' ' << llvmValue(item.params[i]);
@@ -238,6 +252,6 @@ void IRBuilder::PrintIR(std::ostream& out) const {
         out << "}\n\n";
     }
     out << "define i32 @main() {\nentry:\n"
-        << "  call void @rx_user_main()\n"
+        << "  call void @" << llvmFunctionName({"main"}) << "()\n"
         << "  ret i32 0\n}\n";
 }

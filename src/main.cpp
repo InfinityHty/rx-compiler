@@ -35,23 +35,21 @@ int main(int argc, char** argv) {
     auto ASTtree = std::make_unique<CrateNode>(Crate,tree); // build AST
     SemanticCheck checker;
     SemanticResult result; // 记录semantic check结果，传给AST
-    IRBuilder ir;
     // Semantic Check
     if(checker.hasSemanticError(ASTtree.get(),result)){
         return 1; // Reject
     }
-    // Accept
-    // IR
+    if(!emit_llvm) return 0;
+
+    IRBuilder ir;
     try {
-        ir.BuildIR(ASTtree.get(),result,emit_llvm); // 传入AST tree和semantic check给出的结果
-        if(emit_llvm){
-            std::ostringstream buffer;
-            ir.PrintIR(buffer);
-            std::ofstream output(argv[4]);
-            if(!output) throw std::runtime_error("cannot create LLVM IR output");
-            output << buffer.str();
-            if(!output) throw std::runtime_error("cannot write LLVM IR output");
-        }
+        ir.BuildIR(ASTtree.get(),result); // 传入AST tree和semantic check给出的结果
+        std::ostringstream buffer;
+        ir.PrintIR(buffer);
+        std::ofstream output(argv[4]);
+        if(!output) throw std::runtime_error("cannot create LLVM IR output");
+        output << buffer.str();
+        if(!output) throw std::runtime_error("cannot write LLVM IR output");
     } catch(const std::exception& e){
         std::cerr << "codegen: " << e.what() << '\n';
         return 2;
