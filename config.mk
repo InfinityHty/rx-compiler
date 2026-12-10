@@ -7,7 +7,7 @@ BUILD = cmake -S . -B target/build -DCMAKE_BUILD_TYPE=Release && \
 SEMANTIC = ./target/build/rx {source}
 
 # Emit LLVM IR, lower it to RV32IM assembly, then remove unsupported debug metadata.
-IR = ./target/build/rx --emit-llvm {source} -o {output}.ll
+IR = ./target/build/rx --emit-llvm {source} -o {output}
 
 CODEGEN = ./target/build/rx --emit-llvm {source} -o {output}.ll && \
     clang -S -x ir {output}.ll -o {output} --target=riscv32-unknown-none-elf \
