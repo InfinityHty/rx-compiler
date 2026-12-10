@@ -126,12 +126,24 @@ bool SemanticCheck::hasSemanticError(CrateNode* node,SemanticResult &result){
             const_info->type = GetTypeInfo(child_node->type);
             if(const_info->type->kind == TypeInfo::Unknown) return true; // 未知类型
             if(const_info->type->kind == TypeInfo::Default) const_info->type->kind = TypeInfo::I32;
-            if(child_node->value->kind == IntLit){
+            // 判断开头的负号个数
+            auto value_node = child_node->value;
+            if(child_node->value->kind == UnaryExpr){
+                ASTNode* expr_node = static_cast<UnaryExprNode*>(child_node->value);
+                while(expr_node->kind == UnaryExpr){
+                    if(static_cast<UnaryExprNode*>(expr_node)->op == "-"){
+                        const_info->path_neg = !const_info->path_neg;
+                    }
+                    expr_node = static_cast<UnaryExprNode*>(expr_node)->expr;
+                }
+                value_node = expr_node;
+            }
+            if(value_node->kind == IntLit){
                 if(const_info->type->kind != TypeInfo::I32 && const_info->type->kind != TypeInfo::U32
                 && const_info->type->kind != TypeInfo::Isize && const_info->type->kind != TypeInfo::Usize){
                     return true; // 类型不匹配
                 }
-                const_info->int_value = static_cast<IntLitNode*>(child_node->value)->value;
+                const_info->int_value = static_cast<IntLitNode*>(value_node)->value;
                 const_info->type->int_val = const_info->int_value;
                 if(const_info->int_value < 0){
                     if(const_info->type->kind == TypeInfo::U32 || const_info->type->kind == TypeInfo::Usize){
@@ -139,13 +151,13 @@ bool SemanticCheck::hasSemanticError(CrateNode* node,SemanticResult &result){
                     }
                 }
             }
-            else if(child_node->value->kind == BoolLit){
+            else if(value_node->kind == BoolLit){
                 if(const_info->type->kind != TypeInfo::Bool) return true; // 类型不匹配
-                const_info->bool_value = static_cast<BoolLitNode*>(child_node->value)->value;
+                const_info->bool_value = static_cast<BoolLitNode*>(value_node)->value;
             }
-            else if(child_node->value->kind == PathExpr){
+            else if(value_node->kind == PathExpr){
                 // 常量表达式是路径
-                auto path_expr_ptr = static_cast<PathExprNode*>(child_node->value);
+                auto path_expr_ptr = static_cast<PathExprNode*>(value_node);
                 for(auto seg : path_expr_ptr->segments){
                     const_info->path_value.push_back(seg.first);
                 }
@@ -245,12 +257,23 @@ bool SemanticCheck::hasSemanticError(CrateNode* node,SemanticResult &result){
                         if(const_in_struct->type->kind == TypeInfo::Default){
                             const_in_struct->type->kind = TypeInfo::I32;
                         }
-                        if(const_ptr->value->kind == IntLit){
+                        auto value_node = const_ptr->value;
+                        if(const_ptr->value->kind == UnaryExpr){
+                            ASTNode* expr_node = static_cast<UnaryExprNode*>(const_ptr->value);
+                            while(expr_node->kind == UnaryExpr){
+                                if(static_cast<UnaryExprNode*>(expr_node)->op == "-"){
+                                    const_in_struct->path_neg = !const_in_struct->path_neg;
+                                }
+                                expr_node = static_cast<UnaryExprNode*>(expr_node)->expr;
+                            }
+                            value_node = expr_node;
+                        }
+                        if(value_node->kind == IntLit){
                             if(const_in_struct->type->kind != TypeInfo::I32 && const_in_struct->type->kind != TypeInfo::U32
                             && const_in_struct->type->kind != TypeInfo::Isize && const_in_struct->type->kind != TypeInfo::Usize){
                                 return true; // 类型不匹配
                             }
-                            const_in_struct->int_value = static_cast<IntLitNode*>(const_ptr->value)->value;
+                            const_in_struct->int_value = static_cast<IntLitNode*>(value_node)->value;
                             const_in_struct->type->int_val = const_in_struct->int_value;
                             if(const_in_struct->int_value < 0){
                                 if(const_in_struct->type->kind == TypeInfo::U32 || const_in_struct->type->kind == TypeInfo::Usize){
@@ -258,11 +281,11 @@ bool SemanticCheck::hasSemanticError(CrateNode* node,SemanticResult &result){
                                 }
                             }
                         }
-                        else if(const_ptr->value->kind == BoolLit){
-                            const_in_struct->bool_value = static_cast<BoolLitNode*>(const_ptr->value)->value;
+                        else if(value_node->kind == BoolLit){
+                            const_in_struct->bool_value = static_cast<BoolLitNode*>(value_node)->value;
                         }
-                        else if(const_ptr->value->kind == PathExpr){
-                            auto path_expr_ptr = static_cast<PathExprNode*>(const_ptr->value);
+                        else if(value_node->kind == PathExpr){
+                            auto path_expr_ptr = static_cast<PathExprNode*>(value_node);
                             for(auto seg : path_expr_ptr->segments){
                                 const_in_struct->path_value.push_back(seg.first);
                             }

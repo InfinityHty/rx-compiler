@@ -6,7 +6,7 @@
 #include <unordered_map>
 class IRBaseType{
 public:
-    enum Type{I1,I8,I32,Ptr,Struct,Array,Void};
+    enum Type{I1,I8,I32,Ptr,Struct,Array,Vec,Void};
     Type type = Void;
     IRBaseType();
     IRBaseType(Type type_) : type(type_){}
@@ -34,4 +34,9 @@ public:
     uint32_t length;
     std::shared_ptr<IRBaseType> element;
     IRArrayType(Type type) : IRBaseType(type){}
+};
+class IRVecType : public IRBaseType {
+public:
+    std::shared_ptr<IRBaseType> element;
+    explicit IRVecType(std::shared_ptr<IRBaseType> element_) : IRBaseType(Vec), element(element_) {}
 };

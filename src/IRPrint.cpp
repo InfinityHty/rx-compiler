@@ -11,6 +11,8 @@ namespace {
 std::string llvmFunctionName(const SymbolPath& path) {
     if(path.empty()) throw std::runtime_error("function has an empty symbol path");
     if(path.size() == 1 && path.front() == "main") return "rx_user_main";
+    if(path.size() == 1 && (path.front() == "malloc" || path.front() == "realloc"))
+        return "rx.user." + path.front();
 
     std::string name = path.front();
     for(size_t i = 1; i < path.size(); ++i) {
@@ -27,6 +29,7 @@ std::string llvmType(const std::shared_ptr<IRBaseType>& type) {
         case IRBaseType::I8: return "i8";
         case IRBaseType::I32: return "i32";
         case IRBaseType::Ptr: return "ptr";
+        case IRBaseType::Vec: return "%rx.vec";
         case IRBaseType::Void: return "void";
         case IRBaseType::Struct:
             return "%struct." + static_cast<const IRStructType&>(*type).name;
@@ -44,6 +47,9 @@ std::string llvmAddress(const IRAddress& address) {
 
 std::string llvmValue(const IRValue& value) {
     if(value.is_symbol) return "%v" + std::to_string(value.symbol_id);
+    if(value.size_of)
+        return "ptrtoint (ptr getelementptr (" + llvmType(value.size_of) + ", ptr null, i32 1) to i32)";
+    if(value.is_imm && value.type->type == IRBaseType::Ptr) return "null";
     if(value.is_imm) return std::to_string(static_cast<int32_t>(value.imm));
     if(value.is_ptr) throw std::runtime_error("unloaded pointer used as an LLVM value");
     if(value.address) return llvmAddress(*value.address);
@@ -93,7 +99,10 @@ void IRBuilder::PrintIR(std::ostream& out) const {
         << "@.rx.fmt.int = private constant [3 x i8] c\"%d\\00\"\n"
         << "@.rx.fmt.line = private constant [4 x i8] c\"%d\\0A\\00\"\n"
         << "declare i32 @printf(ptr, ...)\n"
-        << "declare i32 @scanf(ptr, ...)\n\n"
+        << "declare i32 @scanf(ptr, ...)\n"
+        << "declare ptr @malloc(i32)\n"
+        << "declare ptr @realloc(ptr, i32)\n\n"
+        << "%rx.vec = type { ptr, i32, i32 }\n\n"
         << "define i32 @get_i32() {\nentry:\n"
         << "  %slot = alloca i32\n"
         << "  store i32 0, ptr %slot\n"
@@ -210,7 +219,8 @@ void IRBuilder::PrintIR(std::ostream& out) const {
                         const std::string type = llvmType(item.return_type);
                         if(type != "void") out << "  %v" << item.id << " = ";
                         else out << "  ";
-                        out << "call " << type << " @" << llvmFunctionName({item.name}) << '(';
+                        const auto name = item.is_external ? item.name.front() : llvmFunctionName(item.name);
+                        out << "call " << type << " @" << name << '(';
                         for(size_t i = 0; i < item.params.size(); ++i) {
                             if(i) out << ", ";
                             out << llvmType(item.params[i].type) << ' ' << llvmValue(item.params[i]);

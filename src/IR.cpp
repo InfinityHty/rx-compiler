@@ -5,27 +5,79 @@
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
+
+namespace {
+
+IRValue Immediate(uint32_t value, IRBaseType::Type kind = IRBaseType::I32){
+    IRValue operand{};
+    operand.type = std::make_shared<IRPrimaryType>(kind);
+    operand.is_imm = true;
+    operand.imm = value;
+    return operand;
+}
+
+IRValue SymbolValue(std::shared_ptr<IRBaseType> type, SymbolID id){
+    IRValue value{};
+    value.type = type;
+    value.is_symbol = true;
+    value.symbol_id = id;
+    return value;
+}
+
+std::shared_ptr<IRPointerType> PointerTo(std::shared_ptr<IRBaseType> element){
+    auto pointer = std::make_shared<IRPointerType>(IRBaseType::Ptr);
+    pointer->element = element;
+    return pointer;
+}
+
+IRValue SizeOf(std::shared_ptr<IRBaseType> type){
+    IRValue size{};
+    size.type = std::make_shared<IRPrimaryType>(IRBaseType::I32);
+    size.size_of = type;
+    return size;
+}
+
+std::string ValueTypeName(const SemanticCheck::TypeInfo& type){
+    using Kind = SemanticCheck::TypeInfo;
+    switch(type.kind){
+        case Kind::Struct: return "struct." + type.name;
+        case Kind::Array: return "array." + std::to_string(type.length) + "." + ValueTypeName(*type.element);
+        case Kind::Box: return "box." + ValueTypeName(*type.element);
+        case Kind::Vec: return "vec." + ValueTypeName(*type.element);
+        case Kind::Ref: return (type.is_mut ? "mutref." : "ref.") + ValueTypeName(*type.element);
+        default: return std::to_string(type.kind);
+    }
+}
+
+}
 // 类型定义（Type Definitions）：主要是 struct 类型
 // 全局变量与常量（Global Variables / Constants）
 // 函数声明（Function Declarations）：包括外部函数
 // 函数定义（Function Definitions）：包含具体 BasicBlock 和 Instruction
 void IRBuilder::BuildIR(CrateNode* node,SemanticResult& result){
     // 构建所有函数块
-    for(auto func : result.functions_table){
+    auto register_function = [&](SymbolPath path, const SemanticCheck::FunctionInfo& signature){
         auto ir_func = std::make_shared<IRFunction>();
-        ir_func->return_type = GetIRType(*func.second.return_type,result);
-        std::vector<std::string> func_name{};
-        func_name.push_back(func.first);
-        functions[func_name] = ir_func;
+        ir_func->return_type = GetIRType(*signature.return_type,result);
+        functions.emplace(std::move(path),ir_func);
+    };
+    for(const auto& [name,signature] : result.functions_table){
+        register_function({name},signature);
     }
     // 构建所有常量
     for(auto constant : result.constants_table){
         std::vector<std::string> const_name;
         const_name.push_back(constant.first);
-        constants[const_name] = GetIRType(*constant.second.type,result);
+        auto ir_const = std::make_shared<IRConstant>();
+        ir_const->type = GetIRType(*constant.second.type,result);
+        ir_const->value = GetConstValue(constant.second,result);
+        constants[const_name] = ir_const;
     }
     // 构建所有结构体
     for(auto struc : result.structs_table){
+        for(const auto& [name,signature] : struc.second.methods){
+            register_function({struc.first,name},*signature);
+        }
         auto ir_struct = std::make_shared<IRStruct>();
         for(auto field_name : struc.second.field_order){
             ir_struct->fields.push_back(GetIRType(*struc.second.fields[field_name],result));
@@ -35,23 +87,39 @@ void IRBuilder::BuildIR(CrateNode* node,SemanticResult& result){
             std::vector<std::string> const_name{};
             const_name.push_back(struc.first);
             const_name.push_back(constant.first);
-            constants[const_name] = GetIRType(*constant.second->type,result);
+            auto ir_const = std::make_shared<IRConstant>();
+            ir_const->type = GetIRType(*constant.second->type,result);
+            ir_const->value = GetConstValue(*constant.second,result);
+            constants[const_name] = ir_const;
         }
         structs[struc.first] = ir_struct;
     }
     // 进入每个函数构建基本块
+    auto build_function = [&](FnItemNode* func_node, const SymbolPath& path,
+                              const SemanticCheck::FunctionInfo& signature){
+        EnterFunctionInit();
+        cur_function = functions.at(path);
+        current_impl_type = path.size() == 2 ? path.front() : std::string{};
+        for(const auto& [name,param] : signature.params){
+            cur_function->params[symbol_id_counter] = GetIRType(*param->type,result);
+            top_params[name] = symbol_id_counter++;
+        }
+        BuildBasicBlocks(func_node,signature,result);
+    };
     for(auto item : node->items){
         if(item->kind == FnItem){
             auto func_node = static_cast<FnItemNode*>(item);
-            EnterFunctionInit();
-            std::vector<std::string> func_name;
-            func_name.push_back(func_node->name);
-            cur_function = functions[func_name]; // 全局函数名
-            for(auto param : result.functions_table[func_node->name].params){
-                cur_function->params[symbol_id_counter] = GetIRType(*param.second->type,result);
-                top_params[param.first] = symbol_id_counter++; // 函数传入参数编号和临时变量同一个系统
+            build_function(func_node,{func_node->name},result.functions_table.at(func_node->name));
+        }
+        else if(item->kind == ImplItem){
+            auto impl = static_cast<ImplItemNode*>(item);
+            const auto& owner = static_cast<PathTypeNode*>(impl->type)->segments.front().first;
+            const auto& methods = result.structs_table.at(owner).methods;
+            for(auto associated : impl->associatedItems){
+                if(associated->kind != FnItem) continue;
+                auto func_node = static_cast<FnItemNode*>(associated);
+                build_function(func_node,{owner,func_node->name},*methods.at(func_node->name));
             }
-            BuildBasicBlocks(func_node,result);
         }
     }
 }
@@ -76,9 +144,7 @@ std::shared_ptr<IRBaseType> IRBuilder::GetIRType(SemanticCheck::TypeInfo type,Se
         return std::make_shared<IRPrimaryType>(IRBaseType::I1);
     }
     if(type.kind == SemanticCheck::TypeInfo::Ref || type.kind == SemanticCheck::TypeInfo::Box){
-        auto ptr = std::make_shared<IRPointerType>(IRBaseType::Ptr);
-        ptr->element = GetIRType(*type.element,result);
-        return ptr;
+        return PointerTo(GetIRType(*type.element,result));
     }
     if(type.kind == SemanticCheck::TypeInfo::Struct){
         auto ptr = std::make_shared<IRStructType>(IRBaseType::Struct);
@@ -91,12 +157,15 @@ std::shared_ptr<IRBaseType> IRBuilder::GetIRType(SemanticCheck::TypeInfo type,Se
         ptr->element = GetIRType(*type.element,result);
         return ptr;
     }
+    if(type.kind == SemanticCheck::TypeInfo::Vec){
+        return std::make_shared<IRVecType>(GetIRType(*type.element,result));
+    }
     return std::make_unique<IRBaseType>(IRBaseType::Void);
 }
-void IRBuilder::BuildBasicBlocks(FnItemNode* node,SemanticResult &result){
+void IRBuilder::BuildBasicBlocks(FnItemNode* node,const SemanticCheck::FunctionInfo& signature,SemanticResult &result){
     cur_block = NewBlock();
     cur_function->basic_blocks[0] = cur_block;
-    for(const auto& [name,param] : result.functions_table.at(node->name).params){
+    for(const auto& [name,param] : signature.params){
         if(!param->mut) continue;
         const auto symbol_id = top_params.at(name);
         auto alloc = std::make_shared<AllocateInstruction>(IRInstruction::Alloca);
@@ -148,13 +217,9 @@ void IRBuilder::EmitAlloca(const std::shared_ptr<AllocateInstruction>& inst){
         // 内部循环的栈槽放在entry block里分配，防止由于无限循环导致无限分配slot
     }
 }
-IRValue IRBuilder::AllocateResultSlot(ASTNode* node,SemanticResult &result){
-    const auto& type = result.expressions_table.at(node);
-    if(type.kind == SemanticCheck::TypeInfo::Unit || type.kind == SemanticCheck::TypeInfo::Never)
-        return {};
+IRValue IRBuilder::AllocateSlot(std::shared_ptr<IRBaseType> type, SemanticResult& result){
     auto alloc_inst = std::make_shared<AllocateInstruction>(IRInstruction::Alloca);
-    alloc_inst->type = GetIRType(type,result);
-    if(alloc_inst->type->type == IRBaseType::Void) return {};
+    alloc_inst->type = type;
     alloc_inst->id = result.ptr_id_counter++;
     EmitAlloca(alloc_inst);
     IRValue slot{};
@@ -162,6 +227,14 @@ IRValue IRBuilder::AllocateResultSlot(ASTNode* node,SemanticResult &result){
     slot.is_ptr = true;
     slot.address = IRAddress{IRAddress::Slot,alloc_inst->id};
     return slot;
+}
+IRValue IRBuilder::AllocateResultSlot(ASTNode* node,SemanticResult &result){
+    const auto& type = result.expressions_table.at(node);
+    if(type.kind == SemanticCheck::TypeInfo::Unit || type.kind == SemanticCheck::TypeInfo::Never)
+        return {};
+    auto ir_type = GetIRType(type,result);
+    if(ir_type->type == IRBaseType::Void) return {};
+    return AllocateSlot(ir_type,result);
 }
 void IRBuilder::StoreResult(IRValue value, const IRValue& slot){
     value = LoadLocalValue(value);
@@ -193,32 +266,321 @@ IRValue IRBuilder::Dereference(IRValue value){
     place.address = value.address ? *value.address : IRAddress{IRAddress::Symbol,value.symbol_id};
     return place;
 }
+IRValue IRBuilder::CoerceReference(IRValue value, const SemanticCheck::TypeInfo& actual,
+                                   const SemanticCheck::TypeInfo& expected, SemanticResult& result){
+    using Kind = SemanticCheck::TypeInfo;
+    if(actual.kind != Kind::Ref || expected.kind != Kind::Ref ||
+       SemanticCheck::IsTypeEqual(*actual.element,*expected.element)) return value;
+
+    auto pointee = actual.element;
+    value = Dereference(value);
+    while(!SemanticCheck::IsTypeEqual(*pointee,*expected.element)){
+        value = Dereference(value);
+        pointee = pointee->element;
+    }
+    value.is_ptr = false;
+    value.type = GetIRType(expected,result);
+    return value;
+}
+IRValue IRBuilder::Materialize(IRValue value, SemanticResult& result){
+    if(value.is_ptr) return value;
+    auto slot = AllocateSlot(value.type,result);
+    StoreResult(value,slot);
+    return slot;
+}
+IRValue IRBuilder::Project(IRValue base, std::vector<IRValue> indices,
+                          std::shared_ptr<IRBaseType> type, SemanticResult& result){
+    auto gep = std::make_shared<GetElementPointerInstruction>(IRInstruction::Getelementptr);
+    gep->type = base.type;
+    gep->start = *base.address;
+    gep->target = result.ptr_id_counter++;
+    gep->index = std::move(indices);
+    cur_block->instructions.push_back(gep);
+
+    IRValue slot{};
+    slot.type = type;
+    slot.is_ptr = true;
+    slot.address = IRAddress{IRAddress::Slot,gep->target};
+    return slot;
+}
+IRValue IRBuilder::EmitArithmetic(IRInstruction::OpType op, IRValue left, IRValue right){
+    auto inst = std::make_shared<ArithmeticInstruction>(op);
+    inst->type = left.type;
+    inst->left = left;
+    inst->right = right;
+    inst->id = symbol_id_counter++;
+    cur_block->instructions.push_back(inst);
+    return SymbolValue(inst->type,inst->id);
+}
+IRValue IRBuilder::EmitCompare(CompareInstruction::CompareType predicate, IRValue left, IRValue right){
+    auto inst = std::make_shared<CompareInstruction>(IRInstruction::ICmp);
+    inst->type = left.type;
+    inst->left = left;
+    inst->right = right;
+    inst->cmp_type = predicate;
+    inst->id = symbol_id_counter++;
+    cur_block->instructions.push_back(inst);
+    return SymbolValue(std::make_shared<IRPrimaryType>(IRBaseType::I1),inst->id);
+}
+IRValue IRBuilder::EmitCall(SymbolPath path, std::shared_ptr<IRBaseType> type,
+                           std::vector<IRValue> params, bool is_external){
+    auto call = std::make_shared<CallInstruction>(IRInstruction::Call);
+    call->name = std::move(path);
+    call->params = std::move(params);
+    call->return_type = type;
+    call->is_external = is_external;
+    cur_block->instructions.push_back(call);
+    if(type->type == IRBaseType::Void) return {};
+    call->id = symbol_id_counter++;
+    return SymbolValue(type,call->id);
+}
+void IRBuilder::EmitCondition(IRValue condition, BlockID when_true, BlockID when_false){
+    auto branch = std::make_shared<ConditionBranchInstruction>(IRInstruction::CondBr);
+    branch->cond = condition;
+    branch->true_block = when_true;
+    branch->false_block = when_false;
+    cur_block->instructions.push_back(branch);
+}
+void IRBuilder::ForEachElement(IRValue length, SemanticResult& result, const std::function<void(IRValue)>& body){
+    auto head = NewBlock();
+    auto next = NewBlock();
+    auto exit = NewBlock();
+    cur_function->basic_blocks.emplace(head->id,head);
+    cur_function->basic_blocks.emplace(next->id,next);
+    cur_function->basic_blocks.emplace(exit->id,exit);
+
+    loop_stack.push_back({head->id,exit,{}});
+    auto index_slot = AllocateSlot(length.type,result);
+    StoreResult(Immediate(0),index_slot);
+    EmitBranch(head->id);
+    cur_block = head;
+    auto index = LoadLocalValue(index_slot);
+    EmitCondition(EmitCompare(CompareInstruction::Ult,index,length),next->id,exit->id);
+    cur_block = next;
+    body(index);
+    StoreResult(EmitArithmetic(IRInstruction::Add,index,Immediate(1)),index_slot);
+    EmitBranch(head->id);
+    loop_stack.pop_back();
+    cur_block = exit;
+}
+IRValue IRBuilder::NewBox(IRValue contents, std::shared_ptr<IRBaseType> box_type){
+    auto box = EmitCall({"malloc"},box_type,{SizeOf(contents.type)},true);
+    StoreResult(contents,Dereference(box));
+    return box;
+}
+IRValue IRBuilder::VecField(IRValue vec, unsigned field, SemanticResult& result){
+    auto element = static_cast<const IRVecType&>(*vec.type).element;
+    std::shared_ptr<IRBaseType> type;
+    if(field == 0) type = PointerTo(element);
+    else type = std::make_shared<IRPrimaryType>(IRBaseType::I32);
+    return Project(vec,{Immediate(0),Immediate(field)},type,result);
+}
+IRValue IRBuilder::VecElement(IRValue vec, IRValue index, SemanticResult& result){
+    auto data = Dereference(VecField(vec,0,result));
+    return Project(data,{index},data.type,result);
+}
+IRValue IRBuilder::NewVec(std::shared_ptr<IRBaseType> type, SemanticResult& result){
+    auto vec = AllocateSlot(type,result);
+    auto data = VecField(vec,0,result);
+    IRValue null_pointer{};
+    null_pointer.is_imm = true;
+    null_pointer.type = data.type;
+    StoreResult(null_pointer,data);
+    StoreResult(Immediate(0),VecField(vec,1,result));
+    StoreResult(Immediate(0),VecField(vec,2,result));
+    return vec;
+}
+void IRBuilder::PushVec(IRValue vec, IRValue value, SemanticResult& result){
+    auto len_slot = VecField(vec,1,result);
+    auto cap_slot = VecField(vec,2,result);
+    auto length = LoadLocalValue(len_slot);
+    auto capacity = LoadLocalValue(cap_slot);
+    auto grow = NewBlock();
+    auto append = NewBlock();
+    cur_function->basic_blocks.emplace(grow->id,grow);
+    cur_function->basic_blocks.emplace(append->id,append);
+    EmitCondition(EmitCompare(CompareInstruction::Eq,length,capacity),grow->id,append->id);
+
+    cur_block = grow;
+    auto data = VecField(vec,0,result);
+    auto new_capacity = EmitArithmetic(IRInstruction::Add,
+        EmitArithmetic(IRInstruction::Mul,capacity,Immediate(2)),Immediate(1));
+    auto bytes = EmitArithmetic(IRInstruction::Mul,new_capacity,SizeOf(value.type));
+    auto buffer = EmitCall({"realloc"},data.type,{LoadLocalValue(data),bytes},true);
+    StoreResult(buffer,data);
+    StoreResult(new_capacity,cap_slot);
+    EmitBranch(append->id);
+
+    cur_block = append;
+    StoreResult(value,VecElement(vec,length,result));
+    StoreResult(EmitArithmetic(IRInstruction::Add,length,Immediate(1)),len_slot);
+}
+std::shared_ptr<IRBuilder::IRFunction> IRBuilder::GetValueHelper(const SymbolPath& path,
+    const SemanticCheck::TypeInfo& type, SemanticResult& result, bool compare){
+    if(auto found = functions.find(path); found != functions.end()) return found->second;
+
+    auto value_type = GetIRType(type,result);
+    auto function = std::make_shared<IRFunction>();
+    function->params.emplace(0,value_type);
+    if(compare) function->params.emplace(1,value_type);
+    function->return_type = compare ? Immediate(0,IRBaseType::I1).type : value_type;
+    // Register the signature before lowering recursive container fields.
+    functions.emplace(path,function);
+
+    auto previous_function = cur_function;
+    auto previous_block = cur_block;
+    auto previous_symbol_id = symbol_id_counter;
+    auto previous_loops = std::move(loop_stack);
+    auto previous_memory = std::move(memory);
+    loop_stack.clear();
+    memory.clear();
+
+    cur_function = function;
+    symbol_id_counter = function->params.size();
+    cur_block = NewBlock();
+    function->basic_blocks.emplace(0,cur_block);
+    auto first = SymbolValue(value_type,0);
+    IRValue value;
+    if(compare){
+        value = EqualContents(type,first,SymbolValue(value_type,1),result);
+    }
+    else{
+        value = CloneContents(type,first,result);
+    }
+    auto ret = std::make_shared<ReturnInstruction>(IRInstruction::Ret);
+    ret->return_value = LoadLocalValue(value);
+    cur_block->instructions.push_back(ret);
+
+    cur_function = previous_function;
+    cur_block = previous_block;
+    symbol_id_counter = previous_symbol_id;
+    loop_stack = std::move(previous_loops);
+    memory = std::move(previous_memory);
+    return function;
+}
+IRValue IRBuilder::CloneValue(const SemanticCheck::TypeInfo& type, IRValue value, SemanticResult& result){
+    using Kind = SemanticCheck::TypeInfo;
+    if(type.kind == Kind::Struct || type.kind == Kind::Array || type.kind == Kind::Box || type.kind == Kind::Vec){
+        SymbolPath path{"rx","clone",ValueTypeName(type)};
+        auto helper = GetValueHelper(path,type,result,false);
+        return EmitCall(path,helper->return_type,{LoadLocalValue(value)});
+    }
+    return LoadLocalValue(value);
+}
+IRValue IRBuilder::EqualValue(const SemanticCheck::TypeInfo& type, IRValue left, IRValue right, SemanticResult& result){
+    using Kind = SemanticCheck::TypeInfo;
+    if(type.kind == Kind::Ref){
+        return EqualValue(*type.element,Dereference(left),Dereference(right),result);
+    }
+    if(type.kind == Kind::Struct || type.kind == Kind::Array || type.kind == Kind::Box || type.kind == Kind::Vec){
+        SymbolPath path{"rx","eq",ValueTypeName(type)};
+        auto helper = GetValueHelper(path,type,result,true);
+        return EmitCall(path,helper->return_type,{LoadLocalValue(left),LoadLocalValue(right)});
+    }
+    if(type.kind == Kind::Unit) return Immediate(1,IRBaseType::I1);
+    auto left_value = LoadLocalValue(left);
+    auto right_value = LoadLocalValue(right);
+    return EmitCompare(CompareInstruction::Eq,left_value,right_value);
+}
+IRValue IRBuilder::CloneContents(const SemanticCheck::TypeInfo& type, IRValue value, SemanticResult& result){
+    using Kind = SemanticCheck::TypeInfo;
+    if(type.kind == Kind::Box){
+        auto contents = CloneValue(*type.element,Dereference(value),result);
+        return NewBox(contents,value.type);
+    }
+
+    auto source = Materialize(value,result);
+    if(type.kind == Kind::Vec){
+        auto clone = NewVec(source.type,result);
+        auto length = LoadLocalValue(VecField(source,1,result));
+        ForEachElement(length,result,[&](IRValue index){
+            auto contents = CloneValue(*type.element,VecElement(source,index,result),result);
+            PushVec(clone,contents,result);
+        });
+        return clone;
+    }
+
+    auto clone = AllocateSlot(source.type,result);
+    if(type.kind == Kind::Array){
+        auto element = GetIRType(*type.element,result);
+        ForEachElement(Immediate(type.length),result,[&](IRValue index){
+            auto from = Project(source,{Immediate(0),index},element,result);
+            auto contents = CloneValue(*type.element,from,result);
+            StoreResult(contents,Project(clone,{Immediate(0),index},element,result));
+        });
+    }
+    else{
+        const auto& info = result.structs_table.at(type.name);
+        for(unsigned i = 0; i < info.field_order.size(); ++i){
+            const auto& field = *info.fields.at(info.field_order[i]);
+            auto ir_field = GetIRType(field,result);
+            auto from = Project(source,{Immediate(0),Immediate(i)},ir_field,result);
+            auto contents = CloneValue(field,from,result);
+            StoreResult(contents,Project(clone,{Immediate(0),Immediate(i)},ir_field,result));
+        }
+    }
+    return clone;
+}
+IRValue IRBuilder::EqualContents(const SemanticCheck::TypeInfo& type, IRValue left, IRValue right, SemanticResult& result){
+    using Kind = SemanticCheck::TypeInfo;
+    if(type.kind == Kind::Box){
+        return EqualValue(*type.element,Dereference(left),Dereference(right),result);
+    }
+
+    left = Materialize(left,result);
+    right = Materialize(right,result);
+    auto equal = Immediate(1,IRBaseType::I1);
+    if(type.kind == Kind::Struct){
+        const auto& info = result.structs_table.at(type.name);
+        for(unsigned i = 0; i < info.field_order.size(); ++i){
+            const auto& field = *info.fields.at(info.field_order[i]);
+            auto ir_field = GetIRType(field,result);
+            auto first = Project(left,{Immediate(0),Immediate(i)},ir_field,result);
+            auto second = Project(right,{Immediate(0),Immediate(i)},ir_field,result);
+            equal = EmitArithmetic(IRInstruction::And,equal,EqualValue(field,first,second,result));
+        }
+        return equal;
+    }
+
+    auto equal_slot = AllocateSlot(equal.type,result);
+    auto length = Immediate(type.length);
+    std::shared_ptr<IRBasicBlock> end;
+    if(type.kind == Kind::Vec){
+        length = LoadLocalValue(VecField(left,1,result));
+        equal = EmitCompare(CompareInstruction::Eq,length,LoadLocalValue(VecField(right,1,result)));
+        auto compare = NewBlock();
+        end = NewBlock();
+        cur_function->basic_blocks.emplace(compare->id,compare);
+        cur_function->basic_blocks.emplace(end->id,end);
+        StoreResult(equal,equal_slot);
+        EmitCondition(equal,compare->id,end->id);
+        cur_block = compare;
+    }
+    else{
+        StoreResult(equal,equal_slot);
+    }
+    auto element = GetIRType(*type.element,result);
+    ForEachElement(length,result,[&](IRValue index){
+        auto first = type.kind == Kind::Vec ? VecElement(left,index,result)
+                                          : Project(left,{Immediate(0),index},element,result);
+        auto second = type.kind == Kind::Vec ? VecElement(right,index,result)
+                                           : Project(right,{Immediate(0),index},element,result);
+        auto same = EqualValue(*type.element,first,second,result);
+        StoreResult(EmitArithmetic(IRInstruction::And,LoadLocalValue(equal_slot),same),equal_slot);
+    });
+    if(end){
+        EmitBranch(end->id);
+        cur_block = end;
+    }
+    return LoadLocalValue(equal_slot);
+}
 // Instructions
 // 可以做左值的必须以ptr形式返回
 IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
     if(node == nullptr) return IRValue();
     if(node->kind == UnitType) return IRValue();
-    auto materialize = [&](IRValue value, ASTNode* expr){
-        if(value.is_ptr) return value;
-        auto slot = AllocateResultSlot(expr,result);
-        if(slot.type) StoreResult(value,slot);
-        return slot;
-    };
     auto mask_shift_amount = [this](IRValue amount){
-        auto mask = std::make_shared<ArithmeticInstruction>(IRInstruction::And);
-        mask->type = amount.type;
-        mask->left = amount;
-        mask->right.type = amount.type;
-        mask->right.is_imm = true;
-        mask->right.imm = 31;
-        mask->id = symbol_id_counter++;
-        cur_block->instructions.push_back(mask);
-
-        IRValue masked{};
-        masked.type = amount.type;
-        masked.is_symbol = true;
-        masked.symbol_id = mask->id;
-        return masked;
+        return EmitArithmetic(IRInstruction::And,amount,Immediate(31));
     };
     // statement无返回值
     if(node->kind == LetStmt){
@@ -242,6 +604,7 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
         slot.type = type;
         slot.is_ptr = true;
         slot.address = IRAddress{IRAddress::Slot,alloca_inst->id};
+        value = CoerceReference(value,result.expressions_table.at(let_stmt_node->expr),binding.type,result);
         StoreResult(value,slot);
         scopes[layer][let_stmt_node->name] = alloca_inst->id;
         return IRValue();
@@ -383,49 +746,28 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
     if(node->kind == UnaryExpr){
         auto unary = static_cast<UnaryExprNode*>(node);
         if(unary->op.empty()) return BuildInstructions(unary->expr,result);
-        if(unary->op == "!"){
-            // 按位取反
+        if(unary->op == "!" || unary->op == "-"){
             auto operand = BuildInstructions(unary->expr,result);
             if(BlockTerminated()) return {};
-            auto inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Xor);
-            inst->type = operand.type;
-            inst->left = LoadLocalValue(operand);
-            inst->right.type = operand.type;
-            inst->right.is_imm = true;
-            inst->right.imm = operand.type->type == IRBaseType::I1 ? 1u : 0xffffffffu;
-            inst->id = symbol_id_counter++;
-            cur_block->instructions.push_back(inst);
-            IRValue value{};
-            value.type = inst->type;
-            value.is_symbol = true;
-            value.symbol_id = inst->id;
-            return value;
+            if(operand.type->type == IRBaseType::Ptr) operand = Dereference(operand);
+            operand = LoadLocalValue(operand);
+            if(unary->op == "-") return EmitArithmetic(IRInstruction::Sub,Immediate(0),operand);
+            auto mask = operand.type->type == IRBaseType::I1 ? 1u : 0xffffffffu;
+            return EmitArithmetic(IRInstruction::Xor,operand,Immediate(mask,operand.type->type));
         }
-        else if(unary->op == "-"){
+        else if(unary->op == "&" || unary->op == "&mut" || unary->op == "&&" || unary->op == "&&mut"){
             auto operand = BuildInstructions(unary->expr,result);
             if(BlockTerminated()) return {};
-            auto inst = std::make_shared<ArithmeticInstruction>(IRInstruction::Sub);
-            inst->type = operand.type;
-            inst->right = LoadLocalValue(operand);
-            inst->left.type = operand.type;
-            inst->left.is_imm = true;
-            inst->left.imm = 0;
-            inst->id = symbol_id_counter++;
-            cur_block->instructions.push_back(inst);
-            IRValue value{};
-            value.type = inst->type;
-            value.is_symbol = true;
-            value.symbol_id = inst->id;
-            return value;
-        }
-        else if(unary->op == "&" || unary->op == "&mut"){
-            auto operand = BuildInstructions(unary->expr,result);
-            if(BlockTerminated()) return {};
-            auto slot = materialize(operand,unary->expr);
-            if(slot.type && slot.type->type != IRBaseType::Void){
+            if(operand.type && operand.type->type != IRBaseType::Void){
+                auto slot = Materialize(operand,result);
                 IRValue reference{};
                 reference.type = GetIRType(result.expressions_table.at(node),result);
                 reference.address = slot.address;
+                if(unary->op == "&&" || unary->op == "&&mut"){
+                    auto inner = reference;
+                    inner.type = static_cast<const IRPointerType&>(*reference.type).element;
+                    reference.address = Materialize(inner,result).address;
+                }
                 return reference;
             }
         }
@@ -484,18 +826,20 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
             }
             // 是全局常量
             if(result.constants_table.find(name) != result.constants_table.end()){
+                std::vector<std::string> const_name{};
+                const_name.push_back(name);
                 IRValue value;
                 SemanticCheck::TypeInfo const_type = result.expressions_table[path_expr_node];
                 if(const_type.kind == SemanticCheck::TypeInfo::I32 || SemanticCheck::TypeInfo::U32 
                 || SemanticCheck::TypeInfo::Isize || SemanticCheck::TypeInfo::Usize || SemanticCheck::TypeInfo::Default){
                     value.is_imm = true;
                     value.type = std::make_shared<IRPrimaryType>(IRBaseType::I32);
-                    value.imm = const_type.int_val;
+                    value.imm = constants[const_name]->value;
                 }
                 else if(const_type.kind == SemanticCheck::TypeInfo::Bool){
                     value.is_imm = true;
                     value.type = std::make_shared<IRPrimaryType>(IRBaseType::I1);
-                    value.imm = const_type.bool_val;
+                    value.imm = constants[const_name]->value;
                 }
                 return value;
             }
@@ -503,7 +847,8 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
         else if(path_expr_node->segments.size() == 2){
             // 是结构体关联常量
             std::vector<std::string> method_const_name{};
-            method_const_name.push_back(path_expr_node->segments[0].first);
+            const auto& owner = path_expr_node->segments[0].first;
+            method_const_name.push_back(owner == "Self" ? current_impl_type : owner);
             method_const_name.push_back(path_expr_node->segments[1].first);
             if(constants.find(method_const_name) != constants.end()){
                 IRValue value;
@@ -512,12 +857,12 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
                 || SemanticCheck::TypeInfo::Isize || SemanticCheck::TypeInfo::Usize || SemanticCheck::TypeInfo::Default){
                     value.is_imm = true;
                     value.type = std::make_shared<IRPrimaryType>(IRBaseType::I32);
-                    value.imm = const_type.int_val;
+                    value.imm = constants[method_const_name]->value;
                 }
                 else if(const_type.kind == SemanticCheck::TypeInfo::Bool){
                     value.is_imm = true;
                     value.type = std::make_shared<IRPrimaryType>(IRBaseType::I1);
-                    value.imm = const_type.bool_val;
+                    value.imm = constants[method_const_name]->value;
                 }
                 return value;
             }
@@ -671,18 +1016,30 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
                 IRValue right = LoadLocalValue(BuildInstructions(binary_expr_node->operands[1],result));
                 if(BlockTerminated()) return {};
 
+                const auto& op = binary_expr_node->op[0];
+                const auto& left_type = result.expressions_table.at(binary_expr_node->operands[0]);
+                const auto& right_type = result.expressions_table.at(binary_expr_node->operands[1]);
+                right = CoerceReference(right,right_type,left_type,result);
+                if(op == "==" || op == "!="){
+                    auto equal = EqualValue(left_type,left,right,result);
+                    if(op == "!=") return EmitArithmetic(IRInstruction::Xor,equal,Immediate(1,IRBaseType::I1));
+                    return equal;
+                }
+                auto scalar_type = &left_type;
+                while(scalar_type->kind == SemanticCheck::TypeInfo::Ref || scalar_type->kind == SemanticCheck::TypeInfo::Box){
+                    left = LoadLocalValue(Dereference(left));
+                    right = LoadLocalValue(Dereference(right));
+                    scalar_type = scalar_type->element;
+                }
                 auto cmp_inst = std::make_shared<CompareInstruction>(IRInstruction::ICmp);
                 cmp_inst->type = left.type;
                 cmp_inst->left = left;
                 cmp_inst->right = right;
-                const auto& op = binary_expr_node->op[0];
-                const auto kind = result.expressions_table.at(binary_expr_node->operands[0]).kind;
+                const auto kind = scalar_type->kind;
                 const bool is_unsigned = kind == SemanticCheck::TypeInfo::U32 ||
                                          kind == SemanticCheck::TypeInfo::Usize ||
                                          kind == SemanticCheck::TypeInfo::Bool;
-                if(op == "==") cmp_inst->cmp_type = CompareInstruction::Eq;
-                else if(op == "!=") cmp_inst->cmp_type = CompareInstruction::Neq;
-                else if(op == "<") cmp_inst->cmp_type = is_unsigned ? CompareInstruction::Ult : CompareInstruction::Slt;
+                if(op == "<") cmp_inst->cmp_type = is_unsigned ? CompareInstruction::Ult : CompareInstruction::Slt;
                 else if(op == "<=") cmp_inst->cmp_type = is_unsigned ? CompareInstruction::Ule : CompareInstruction::Sle;
                 else if(op == ">") cmp_inst->cmp_type = is_unsigned ? CompareInstruction::Ugt : CompareInstruction::Sgt;
                 else cmp_inst->cmp_type = is_unsigned ? CompareInstruction::Uge : CompareInstruction::Sge;
@@ -697,7 +1054,13 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
             }
             case 3: case 4: case 5: case 6: case 7: case 8: {
                 // 左结合
-                IRValue left = LoadLocalValue(BuildInstructions(binary_expr_node->operands[0],result));
+                auto scalar_operand = [&](ASTNode* expr){
+                    auto value = BuildInstructions(expr,result);
+                    if(BlockTerminated()) return IRValue{};
+                    if(value.type->type == IRBaseType::Ptr) value = Dereference(value);
+                    return LoadLocalValue(value);
+                };
+                IRValue left = scalar_operand(binary_expr_node->operands[0]);
                 if(BlockTerminated()) return {};
                 auto type_it = result.expressions_table.find(node);
                 const bool is_unsigned = type_it != result.expressions_table.end() &&
@@ -705,7 +1068,7 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
                      type_it->second.kind == SemanticCheck::TypeInfo::Usize);
                 size_t num_of_operand = binary_expr_node->operands.size();
                 for(int i = 1; i < num_of_operand; i++){
-                    IRValue right = LoadLocalValue(BuildInstructions(binary_expr_node->operands[i],result));
+                    IRValue right = scalar_operand(binary_expr_node->operands[i]);
                     if(BlockTerminated()) return {};
                     std::shared_ptr<ArithmeticInstruction> arithm_inst;
                     if(binary_expr_node->op[i - 1] == "+"){
@@ -824,34 +1187,122 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
     }
     else if(node->kind == CallExpr){
         auto call_ptr = static_cast<CallExprNode*>(node);
-        auto path = result.calls_table.find(call_ptr);
-        if(path != result.calls_table.end() && path->second.size() == 1){
-            auto func = result.functions_table.find(path->second.front());
-            if(func == result.functions_table.end()) throw std::runtime_error("unresolved call target");
-            auto call = std::make_shared<CallInstruction>(IRInstruction::Call);
-            call->name = path->second.front();
-            call->return_type = GetIRType(*func->second.return_type,result);
+        const auto& full_path = result.calls_table.at(call_ptr);
+        if(auto func = functions.find(full_path); func != functions.end()){
+            const auto& signature = full_path.size() == 1 ? result.functions_table.at(full_path[0])
+                : *result.structs_table.at(full_path[0]).methods.at(full_path[1]);
+            std::vector<IRValue> arguments;
             for(auto arg_node : call_ptr->args){
-                IRValue arg = LoadLocalValue(BuildInstructions(arg_node,result));
+                IRValue value = BuildInstructions(arg_node,result);
                 if(BlockTerminated()) return {};
-                if(require_complete && !arg.type) throw std::runtime_error("call argument lowering is not implemented");
-                call->params.push_back(arg);
+                const auto& expected = *signature.params[arguments.size()].second->type;
+                value = CoerceReference(value,result.expressions_table.at(arg_node),expected,result);
+                arguments.push_back(LoadLocalValue(value));
             }
-            IRValue value;
-            if(call->return_type->type != IRBaseType::Void){
-                call->id = symbol_id_counter++;
-                value.type = call->return_type;
-                value.is_symbol = true;
-                value.symbol_id = call->id;
+            return EmitCall(full_path,func->second->return_type,std::move(arguments));
+        }
+        if(full_path.size() == 2){
+            const auto& owner = full_path[0];
+            const auto& name = full_path[1];
+            const auto& type = result.expressions_table.at(node);
+            if(owner == "Box" && name == "new"){
+                auto value = BuildInstructions(call_ptr->args[0],result);
+                if(BlockTerminated()) return {};
+                return NewBox(LoadLocalValue(value),GetIRType(type,result));
             }
-            cur_block->instructions.push_back(call);
-            return value;
+            if(owner == "Vec" && name == "new"){
+                return NewVec(GetIRType(type,result),result);
+            }
+
+            auto structure = result.structs_table.find(owner);
+            const bool derived_clone = structure != result.structs_table.end() &&
+                structure->second.derived.count(SemanticCheck::Clone) &&
+                !structure->second.methods.count("clone");
+            if(name == "clone" && (owner == "Box" || owner == "Vec" || derived_clone)){
+                auto borrowed = BuildInstructions(call_ptr->args[0],result);
+                if(BlockTerminated()) return {};
+                return CloneValue(type,Dereference(borrowed),result);
+            }
+            if(owner == "Vec" && (name == "len" || name == "push")){
+                auto vec = BuildInstructions(call_ptr->args[0],result);
+                if(BlockTerminated()) return {};
+                vec = Dereference(vec);
+                if(name == "len") return LoadLocalValue(VecField(vec,1,result));
+                auto value = BuildInstructions(call_ptr->args[1],result);
+                if(BlockTerminated()) return {};
+                PushVec(vec,LoadLocalValue(value),result);
+                return {};
+            }
         }
     }
     else if(node->kind == MethodCallExpr){
         // p.f()
         auto methodcall_node = static_cast<MethodCallExprNode*>(node);
-        // TODO
+        const auto& type = result.expressions_table.at(methodcall_node->receiver);
+        auto receiver_value = BuildInstructions(methodcall_node->receiver,result);
+        if(BlockTerminated()) return {};
+        const auto& method = methodcall_node->name.first;
+        if(method == "clone"){
+            const auto& clone_type = result.expressions_table.at(node);
+            if(type.kind == SemanticCheck::TypeInfo::Ref && ValueTypeName(type) != ValueTypeName(clone_type)){
+                receiver_value = Dereference(receiver_value);
+            }
+            return CloneValue(clone_type,receiver_value,result);
+        }
+
+        auto* target = &type;
+        while(target->kind == SemanticCheck::TypeInfo::Ref || target->kind == SemanticCheck::TypeInfo::Box)
+            target = target->element;
+        if(target->kind == SemanticCheck::TypeInfo::Array && method == "len"){
+            return Immediate(target->length);
+        }
+        if(target->kind == SemanticCheck::TypeInfo::Vec){
+            while(receiver_value.type->type == IRBaseType::Ptr) receiver_value = Dereference(receiver_value);
+            auto vec = Materialize(receiver_value,result);
+            if(method == "len") return LoadLocalValue(VecField(vec,1,result));
+            if(method == "is_empty"){
+                return EmitCompare(CompareInstruction::Eq,LoadLocalValue(VecField(vec,1,result)),Immediate(0));
+            }
+            auto argument = BuildInstructions(methodcall_node->args[0],result);
+            if(BlockTerminated()) return {};
+            argument = LoadLocalValue(argument);
+            if(method == "push"){
+                PushVec(vec,argument,result);
+                return {};
+            }
+            auto removed = LoadLocalValue(VecElement(vec,argument,result));
+            auto len_slot = VecField(vec,1,result);
+            auto new_len = EmitArithmetic(IRInstruction::Sub,LoadLocalValue(len_slot),Immediate(1));
+            auto count = EmitArithmetic(IRInstruction::Sub,new_len,argument);
+            ForEachElement(count,result,[&](IRValue offset){
+                auto index = EmitArithmetic(IRInstruction::Add,argument,offset);
+                auto next = EmitArithmetic(IRInstruction::Add,index,Immediate(1));
+                auto item = LoadLocalValue(VecElement(vec,next,result));
+                StoreResult(item,VecElement(vec,index,result));
+            });
+            StoreResult(new_len,len_slot);
+            return removed;
+        }
+        if(target->kind == SemanticCheck::TypeInfo::Struct){
+            SymbolPath method_name{target->name,method};
+            const auto& signature = *result.structs_table.at(target->name).methods.at(method);
+            const auto& self_type = *signature.params.front().second->type;
+            while(receiver_value.type->type == IRBaseType::Ptr) receiver_value = Dereference(receiver_value);
+            if(self_type.kind == SemanticCheck::TypeInfo::Ref){
+                receiver_value = Materialize(receiver_value,result);
+                receiver_value.type = GetIRType(self_type,result);
+                receiver_value.is_ptr = false;
+            }
+            std::vector<IRValue> arguments{LoadLocalValue(receiver_value)};
+            for(auto arg : methodcall_node->args){
+                IRValue arg_value = BuildInstructions(arg,result);
+                if(BlockTerminated()) return {};
+                const auto& expected = *signature.params[arguments.size()].second->type;
+                arg_value = CoerceReference(arg_value,result.expressions_table.at(arg),expected,result);
+                arguments.push_back(LoadLocalValue(arg_value));
+            }
+            return EmitCall(method_name,functions.at(method_name)->return_type,std::move(arguments));
+        }
     }
     else if(node->kind == FieldExpr){
         // p.x
@@ -859,57 +1310,26 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
         IRValue receiver = BuildInstructions(field_node->receiver,result);
         if(BlockTerminated()) return {};
         while(receiver.type->type == IRBaseType::Ptr) receiver = Dereference(receiver);
-        receiver = materialize(receiver,field_node->receiver);
+        receiver = Materialize(receiver,result);
         const auto& struct_name = static_cast<const IRStructType&>(*receiver.type).name;
         const auto& fields = result.structs_table.at(struct_name).field_order;
         const auto field = std::find(fields.begin(),fields.end(),field_node->name);
-        //
-        auto getelementptr_inst = std::make_shared<GetElementPointerInstruction>(IRInstruction::Getelementptr);
-        getelementptr_inst->start = *receiver.address;
-        getelementptr_inst->type = receiver.type;
-        getelementptr_inst->target = result.ptr_id_counter++;
-        IRValue index0,index1;
-        index0.type = index1.type = std::make_shared<IRPrimaryType>(IRBaseType::I32);
-        index0.is_imm = index1.is_imm = true;
-        index0.imm = 0;
-        index1.imm = field - fields.begin();
-        getelementptr_inst->index.push_back(index0);
-        getelementptr_inst->index.push_back(index1);
-        cur_block->instructions.push_back(getelementptr_inst);
-        //
-        IRValue ret_value;
-        ret_value.is_ptr = true;
-        ret_value.address = IRAddress{IRAddress::Slot,getelementptr_inst->target};
-        ret_value.type = GetIRType(result.expressions_table.at(node),result);
-        return ret_value;
+        return Project(receiver,{Immediate(0),Immediate(field - fields.begin())},
+                       GetIRType(result.expressions_table.at(node),result),result);
     }
     else if(node->kind == IndexExpr){
-        // a[i]
         auto index_node = static_cast<IndexExprNode*>(node);
-        IRValue base = BuildInstructions(index_node->base,result);
+        auto base = BuildInstructions(index_node->base,result);
         if(BlockTerminated()) return {};
         while(base.type->type == IRBaseType::Ptr) base = Dereference(base);
-        if(base.type->type == IRBaseType::Array){
-            base = materialize(base,index_node->base);
-            auto index = LoadLocalValue(BuildInstructions(index_node->index,result));
+        if(base.type->type == IRBaseType::Array || base.type->type == IRBaseType::Vec){
+            base = Materialize(base,result);
+            auto index = BuildInstructions(index_node->index,result);
             if(BlockTerminated()) return {};
-            auto getelementptr_inst = std::make_shared<GetElementPointerInstruction>(IRInstruction::Getelementptr);
-            getelementptr_inst->type = base.type;
-            getelementptr_inst->start = *base.address;
-            getelementptr_inst->target = result.ptr_id_counter++;
-            IRValue index0;
-            index0.is_imm = true;
-            index0.imm = 0;
-            index0.type = std::make_shared<IRPrimaryType>(IRBaseType::I32);
-            getelementptr_inst->index.push_back(index0);
-            getelementptr_inst->index.push_back(index);
-            cur_block->instructions.push_back(getelementptr_inst);
-            //
-            IRValue ret_value;
-            ret_value.is_ptr = true;
-            ret_value.address = IRAddress{IRAddress::Slot,getelementptr_inst->target};
-            ret_value.type = std::static_pointer_cast<IRArrayType>(base.type)->element; // 元素的类型
-            return ret_value;
+            index = LoadLocalValue(index);
+            if(base.type->type == IRBaseType::Vec) return VecElement(base,index,result);
+            auto element = static_cast<const IRArrayType&>(*base.type).element;
+            return Project(base,{Immediate(0),index},element,result);
         }
     }
     else if(node->kind == BlockExpr){
@@ -1043,4 +1463,20 @@ IRValue IRBuilder::BuildInstructions(ASTNode* node,SemanticResult &result){
     }
     if(require_complete) throw std::runtime_error("IR lowering does not support AST kind " + std::to_string(node->kind));
     return IRValue();
+}
+long long IRBuilder::GetConstValue(SemanticCheck::ConstantInfo& info,SemanticResult& result){
+    if(info.path_value.size() != 0){
+        if(info.path_value.size() == 1){
+            if(info.path_neg) return (-1) * GetConstValue(result.constants_table[info.path_value[0]],result);
+            else return GetConstValue(result.constants_table[info.path_value[0]],result);
+        }
+        if(info.path_value.size() == 2){
+            if(info.path_neg) return (-1) * GetConstValue(*result.structs_table[info.path_value[0]].consts[info.path_value[1]],result);
+            else return GetConstValue(*result.structs_table[info.path_value[0]].consts[info.path_value[1]],result);
+        }
+    }
+    if(info.type->kind == SemanticCheck::TypeInfo::Bool){
+        return info.bool_value;
+    }
+    return info.int_value;
 }

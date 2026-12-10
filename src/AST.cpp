@@ -55,10 +55,13 @@ ASTNode* ASTNode::CheckConstValue(rx::Parser::ConstValueContext* ctx){
         if(magnitude_ptr->INTEGER_LITERAL() != nullptr){
             return new IntLitNode(IntLit,"-" + magnitude_ptr->INTEGER_LITERAL()->getText());
         }
-        auto node = new UnaryExprNode(UnaryExpr);
-        node->op = "-";
-        node->expr = new PathExprNode(PathExpr,magnitude_ptr->pathInExpression());
-        return node;
+        if(magnitude_ptr->pathInExpression()){
+            auto node = new UnaryExprNode(UnaryExpr);
+            node->op = "-";
+            node->expr = new PathExprNode(PathExpr,magnitude_ptr->pathInExpression());
+            return node;
+        }
+        return {}; // 全部不符合
     }
 }
 long long StringToInt(std::string& val,std::string& suffix){

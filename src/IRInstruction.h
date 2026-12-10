@@ -21,6 +21,7 @@ public:
     // 地址可作为可读写位置，也可作为引用值。
     bool is_ptr = false;
     std::optional<IRAddress> address;
+    std::shared_ptr<IRBaseType> size_of;
 };
 // Instruction基类
 class IRInstruction{
@@ -94,9 +95,10 @@ public:
 };
 class CallInstruction : public IRInstruction{
 public:
-    std::string name;
+    std::vector<std::string> name;
     std::vector<IRValue> params;
     std::shared_ptr<IRBaseType> return_type;
+    bool is_external = false;
     SymbolID id = 0;
     CallInstruction(OpType op) : IRInstruction(op){}
 };

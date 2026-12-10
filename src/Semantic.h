@@ -37,7 +37,7 @@ public:
     };
 
     // Tools
-    bool IsTypeEqual(const TypeInfo& a,const TypeInfo& b);
+    static bool IsTypeEqual(const TypeInfo& a,const TypeInfo& b);
     TypeInfo* GetTypeInfo(ASTNode* node);
     TypeInfo* GetSelfTypeInfo(ASTNode* node,std::string struct_name);
     // void ResolveSelfType(TypeInfo* type,const std::string& struct_name); // 把Self替换掉 不过在第2轮预检查的时候处理了相同问题，所以不需要了
@@ -84,9 +84,10 @@ public:
     std::unordered_map<std::string,StructInfo*> structs_table; // 全局结构体表
     struct ConstantInfo{
         TypeInfo* type;
-        long long int_value;
-        bool bool_value;
+        long long int_value = 0;
+        bool bool_value = false;
         std::vector<std::string> path_value{};
+        bool path_neg = false;
     };
     std::unordered_map<std::string,ConstantInfo*> constants_table; // 全局常量表
     // scopes and shadowing
