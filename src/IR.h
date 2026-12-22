@@ -8,12 +8,14 @@
 #include "Semantic.h"
 #include"IRType.h"
 #include"IRInstruction.h"
+class Codegen;
 using SymbolPath = std::vector<std::string>;
 class IRBuilder{
 public:
     void BuildIR(CrateNode* node,SemanticResult &result);
     void PrintIR(std::ostream& out) const; // 输出 LLVM IR 文本
 private:
+    friend Codegen;
     struct IRBasicBlock;
     struct IRFunction;
     struct IRFunction{
@@ -24,7 +26,7 @@ private:
         // 默认编号为0的是entry block
     };
     std::map<SymbolPath,std::shared_ptr<IRFunction>> functions; // 每一项都指向一个函数
-    struct IRStruct{
+    struct IRStruct{ 
         std::vector<std::shared_ptr<IRBaseType>> fields; // 只需记录顺序和类型
         // 在 LLVM IR 中，结构体只需要保存它的数据布局
     };

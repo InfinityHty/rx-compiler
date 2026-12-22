@@ -1,0 +1,187 @@
+// Rx源代码
+fn sum_positive(arr: &[i32; 4], n: i32) -> i32 {
+    let mut sum = 0;
+    let mut i = 0;
+
+    while i < n {
+        if arr[i as usize] > 0 {
+            sum = sum + arr[i as usize];
+        }
+        i = i + 1;
+    }
+
+    sum
+}
+
+fn main() {
+    let arr = [-2, 4, 7, -1];
+    let result = sum_positive(&arr, 4);
+    println_int(result);
+}
+
+// LLVM IR
+/*
+define i32 @sum_positive(ptr %arr, i32 %n) {
+entry:
+    %i = alloca i32, align 4
+    %sum = alloca i32, align 4
+
+    store i32 0, ptr %i
+    store i32 0, ptr %sum
+
+    br label %while_cond
+
+while_cond:
+    %i0 = load i32, ptr %i
+    %cond = icmp slt i32 %i0, %n
+
+    br i1 %cond, label %while_body, label %while_end
+
+while_body:
+    %elem_ptr = getelementptr i32, ptr %arr, i32 %i0
+    %elem = load i32, ptr %elem_ptr
+
+    %positive = icmp sgt i32 %elem, 0
+
+    br i1 %positive, label %if_then, label %if_end
+
+if_then:
+    %sum0 = load i32, ptr %sum
+    %sum1 = add i32 %sum0, %elem
+
+    store i32 %sum1, ptr %sum
+
+    br label %if_end
+
+if_end:
+    %i1 = load i32, ptr %i
+    %i2 = add i32 %i1, 1
+
+    store i32 %i2, ptr %i
+
+    br label %while_cond
+
+while_end:
+    %result = load i32, ptr %sum
+    ret i32 %result
+}
+
+
+define i32 @main() {
+entry:
+    %arr = alloca [4 x i32], align 4
+
+    %p0 = getelementptr [4 x i32], ptr %arr, i32 0, i32 0
+    store i32 -2, ptr %p0
+
+    %p1 = getelementptr [4 x i32], ptr %arr, i32 0, i32 1
+    store i32 4, ptr %p1
+
+    %p2 = getelementptr [4 x i32], ptr %arr, i32 0, i32 2
+    store i32 7, ptr %p2
+
+    %p3 = getelementptr [4 x i32], ptr %arr, i32 0, i32 3
+    store i32 -1, ptr %p3
+
+    %result = call i32 @sum_positive(ptr %p0, i32 4)
+
+    ret i32 %result
+}
+*/
+
+// RISC-V 汇编
+/*
+    .text
+    .globl sum_positive
+    .globl main
+
+sum_positive:
+    # Function prologue
+    addi sp, sp, -16
+
+    # a0 = arr
+    # a1 = n
+    # 0(sp) = i
+    # 4(sp) = sum
+
+    sw zero, 0(sp)
+    sw zero, 4(sp)
+
+    j .Lsum_positive_while_cond
+
+.Lsum_positive_while_cond:
+    lw t0, 0(sp)
+
+    # if i >= n, exit loop
+    bge t0, a1, .Lsum_positive_while_end
+
+    j .Lsum_positive_while_body
+
+.Lsum_positive_while_body:
+    # elem_ptr = arr + i * 4
+    slli t1, t0, 2
+    add t2, a0, t1
+
+    # elem = *elem_ptr
+    lw t3, 0(t2)
+
+    # if elem <= 0, skip addition
+    bge zero, t3, .Lsum_positive_if_end
+
+    j .Lsum_positive_if_then
+
+.Lsum_positive_if_then:
+    lw t4, 4(sp)
+    add t4, t4, t3
+    sw t4, 4(sp)
+
+    j .Lsum_positive_if_end
+
+.Lsum_positive_if_end:
+    lw t0, 0(sp)
+    addi t0, t0, 1
+    sw t0, 0(sp)
+
+    j .Lsum_positive_while_cond
+
+.Lsum_positive_while_end:
+    # Return value
+    lw a0, 4(sp)
+
+    # Function epilogue
+    addi sp, sp, 16
+    ret
+
+
+main:
+    # Function prologue
+    addi sp, sp, -32
+    sw ra, 28(sp)
+
+    # Initialize array
+    li t0, -2
+    sw t0, 0(sp)
+
+    li t0, 4
+    sw t0, 4(sp)
+
+    li t0, 7
+    sw t0, 8(sp)
+
+    li t0, -1
+    sw t0, 12(sp)
+
+    # Prepare function arguments
+    mv a0, sp
+    li a1, 4
+
+    # Call function
+    call sum_positive
+
+    # Return value is already in a0
+
+    # Function epilogue
+    lw ra, 28(sp)
+    addi sp, sp, 32
+    ret
+    */

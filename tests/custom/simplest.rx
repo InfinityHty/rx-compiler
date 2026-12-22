@@ -21,3 +21,38 @@ entry:
   ret void
 }
 */
+
+/*
+main:
+    # 分配栈帧，保存返回地址
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+
+    # %p0 = alloca i32
+    # 将 0(sp) 分配给 %p0 指向的变量
+
+    # store i32 1, ptr %p0
+    li   t0, 1
+    sw   t0, 0(sp)
+
+    # %v0 = load i32, ptr %p0
+    lw   t0, 0(sp)
+
+    # %v1 = add i32 %v0, 1
+    addi t1, t0, 1
+
+    # store i32 %v1, ptr %p0
+    sw   t1, 0(sp)
+
+    # %v2 = load i32, ptr %p0
+    lw   t2, 0(sp)
+
+    # call void @println_i32(i32 %v2)
+    mv   a0, t2
+    jal  ra, println_i32
+
+    # ret void
+    lw   ra, 12(sp)
+    addi sp, sp, 16
+    ret
+    */

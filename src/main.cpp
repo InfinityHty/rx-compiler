@@ -5,6 +5,7 @@
 #include "AST.h"
 #include "Semantic.h"
 #include "IR.h"
+#include "Codegen.h"
 #include <iostream>
 #include <memory>
 #include <fstream>
