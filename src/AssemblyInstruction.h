@@ -9,7 +9,8 @@ public:
     enum OpType{Add,Sub,And,Or,Xor,Sll,Srl,Sra,Slt,Sltu,
         Addi,Andi,Ori,Xori,Slli,Srli,Srai,Slti,Sltiu,
         Lb,Lbu,Lh,Lhu,Lw,Sb,Sh,Sw,
-        Beq,Bge,Bgeu,Blt,Bltu,Bne,Jal,Jalr,Auipc,Lui};
+        Beq,Bge,Bgeu,Blt,Bltu,Bne,Jal,Jalr,Auipc,Lui,J,Ret,
+        Mul,Div,Divu,Rem,Remu,Li,Call,Tail,Label};
 
     AssemblyBaseInstruction();
     AssemblyBaseInstruction(OpType op_, RegName rd_ = zero, RegName rs1_ = zero, RegName rs2_ = zero, uint32_t imm_ = 0) : op(op_), rd(rd_), rs1(rs1_), rs2(rs2_), imm(imm_){}
@@ -21,19 +22,19 @@ protected:
     std::string PrintRegName(RegName name);
     std::string PrintOpTypeName(OpType op);
 };
-class ArithmeticAssemblyInstruction : protected AssemblyBaseInstruction{
+class ArithmeticAssemblyInstruction : public AssemblyBaseInstruction{
 public:
     ArithmeticAssemblyInstruction();
     ArithmeticAssemblyInstruction(OpType op_, RegName rd_ = zero, RegName rs1_ = zero, RegName rs2_ = zero, uint32_t imm_ = 0) : AssemblyBaseInstruction(op_,rd_,rs1_,rs2_,imm_){}
     void PrintInstruction(std::ostream &out) override;
 };
-class MemoryAssemblyInstruction : protected AssemblyBaseInstruction{
+class MemoryAssemblyInstruction : public AssemblyBaseInstruction{
 public:
     MemoryAssemblyInstruction();
     MemoryAssemblyInstruction(OpType op_, RegName rd_ = zero, RegName rs1_ = zero, RegName rs2_ = zero, uint32_t imm_ = 0) : AssemblyBaseInstruction(op_,rd_,rs1_,rs2_,imm_){}
     void PrintInstruction(std::ostream &out) override;
 };
-class ControlAssemblyInstruction : protected AssemblyBaseInstruction{
+class ControlAssemblyInstruction : public AssemblyBaseInstruction{
 public:
     std::string label; // 要跳转到的block label
     ControlAssemblyInstruction();

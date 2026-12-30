@@ -59,6 +59,12 @@ std::string AssemblyBaseInstruction::PrintOpTypeName(AssemblyBaseInstruction::Op
         case AssemblyBaseInstruction::Srai: return "srai";
         case AssemblyBaseInstruction::Slti: return "slti";
         case AssemblyBaseInstruction::Sltiu: return "sltiu";
+        case AssemblyBaseInstruction::Mul: return "mul";
+        case AssemblyBaseInstruction::Div: return "div";
+        case AssemblyBaseInstruction::Divu: return "divu";
+        case AssemblyBaseInstruction::Rem: return "rem";
+        case AssemblyBaseInstruction::Remu: return "remu";
+        case AssemblyBaseInstruction::Li: return "li";
         // Memory
         case AssemblyBaseInstruction::Lb: return "lb";
         case AssemblyBaseInstruction::Lbu: return "lbu";
@@ -79,33 +85,54 @@ std::string AssemblyBaseInstruction::PrintOpTypeName(AssemblyBaseInstruction::Op
         case AssemblyBaseInstruction::Jalr: return "jalr";
         case AssemblyBaseInstruction::Auipc: return "auipc";
         case AssemblyBaseInstruction::Lui: return "lui";
+        case AssemblyBaseInstruction::J: return "j";
+        case AssemblyBaseInstruction::Ret: return "ret";
+        case AssemblyBaseInstruction::Call: return "call";
+        case AssemblyBaseInstruction::Tail: return "tail";
         default: return "";
     }
 }
 void ArithmeticAssemblyInstruction::PrintInstruction(std::ostream &out){
-    if(op == Add || op == Sub || op == And || op == Or || op == Xor || op == Sll || op == Srl || op == Sra || op == Slt || op == Sltu){
-        out << PrintOpTypeName(op) << " " << PrintRegName(rd) << ", " << PrintRegName(rs1) << ", " << PrintRegName(rs2) << '\n';
-    }
-    else{
-        out << PrintOpTypeName(op) << " " << PrintRegName(rd) << ", " << PrintRegName(rs1) << ", " << imm << '\n';
+    out << "  " << PrintOpTypeName(op) << " " << PrintRegName(rd) << ", ";
+    switch(op){
+        case Add: case Sub: case And: case Or: case Xor: case Sll: case Srl: case Sra:
+        case Slt: case Sltu: case Mul: case Div: case Divu: case Rem: case Remu:
+            out << PrintRegName(rs1) << ", " << PrintRegName(rs2) << '\n';
+            break;
+        case Li:
+            out << static_cast<int32_t>(imm) << '\n';
+            break;
+        default:
+            out << PrintRegName(rs1) << ", " << static_cast<int32_t>(imm) << '\n';
+            break;
     }
 }
 void MemoryAssemblyInstruction::PrintInstruction(std::ostream &out){
-    if(op == Lb || op == Lbu || op == Lh || op == Lhu || op == Lw){
-        out << PrintOpTypeName(op) << " " << PrintRegName(rd) << ", " << imm << "(" << PrintRegName(rs1) << ")\n";
-    }
-    else{
-        out << PrintOpTypeName(op) << " " << PrintRegName(rs2) << ", " << imm << "(" << PrintRegName(rs1) << ")\n";
-    }
+    const auto reg = (op == Sb || op == Sh || op == Sw) ? rs2 : rd;
+    out << "  " << PrintOpTypeName(op) << " " << PrintRegName(reg) << ", "
+        << static_cast<int32_t>(imm) << "(" << PrintRegName(rs1) << ")\n";
 }
 void ControlAssemblyInstruction::PrintInstruction(std::ostream &out){
-    if(op == Beq || op == Bge || op == Bgeu || op == Blt || op == Bltu || op == Bne){
-        out << PrintOpTypeName(op) << " " << PrintRegName(rs1) << ", " << PrintRegName(rs2) << ", " << label << '\n';
+    if(op == Label){
+        out << label << ":\n";
+        return;
     }
-    else if(op == Jal){
-        out << PrintOpTypeName(op) << " " << PrintRegName(rd) << ", " << label << "\n";
+    out << "  " << PrintOpTypeName(op);
+    switch(op){
+        case Beq: case Bge: case Bgeu: case Blt: case Bltu: case Bne:
+            out << " " << PrintRegName(rs1) << ", " << PrintRegName(rs2) << ", " << label;
+            break;
+        case Jal:
+            out << " " << PrintRegName(rd) << ", " << label;
+            break;
+        case Jalr:
+            out << " " << PrintRegName(rd) << ", " << static_cast<int32_t>(imm) << "(" << PrintRegName(rs1) << ")";
+            break;
+        case J: case Call: case Tail:
+            out << " " << label;
+            break;
+        default:
+            break;
     }
-    else if(op == Jalr){
-        out << PrintOpTypeName(op) << " " << PrintRegName(rd) << ", " << PrintRegName(rs1) << ", " << imm << "\n";
-    }
+    out << '\n';
 }
